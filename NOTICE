@@ -1,0 +1,11 @@
+X-BAR — third-party components and their licenses
+
+  Xray-core                    MPL-2.0
+  libv2ray                     GPL-3.0
+  hev-socks5-tunnel (hevtunnel) GPL-3.0
+  AndroidX / Jetpack Compose   Apache-2.0
+  Google ML Kit barcode scanning  ML Kit Terms of Service
+
+X-BAR itself is distributed under the GNU General Public License v3.0 (see LICENSE).
+Full license texts for the components above are available from their upstream
+projects; the APK bundles these components unmodified.
