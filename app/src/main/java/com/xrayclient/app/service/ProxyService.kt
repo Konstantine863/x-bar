@@ -1000,14 +1000,23 @@ class ProxyService : VpnService() {
         // В свёрнутом виде — компактная строка: группа + скорость/трафик (без переносов).
         val collapsed = collapsedNotificationText(text)
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(collapsed)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+            .setContentTitle(
+                when (RuntimeStatus.state.value) {
+                    ConnState.CONNECTED -> getString(R.string.notif_title_connected)
+                    ConnState.DISCONNECTED -> getString(R.string.notif_title_disconnected)
+                    else -> getString(R.string.notif_title_connecting)
+                }
+            )
             .setSmallIcon(R.drawable.ic_tile_logo)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
+        // Пустой текст не подставляем: в шапке уведомления уже есть название приложения.
+        if (collapsed.isNotBlank()) builder.setContentText(collapsed)
+        if (lines.isNotEmpty()) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+        }
         // requestCode у каждого действия свой, иначе PendingIntent'ы перезаписывают друг друга.
         when (RuntimeStatus.state.value) {
             ConnState.CONNECTED -> builder
@@ -1052,12 +1061,14 @@ class ProxyService : VpnService() {
         if (lines.speed) parts += "Скорость: ${speedText()}"
         if (lines.traffic) parts += "Передано: ${trafficText()}"
         if (lines.duration && connectedAtMs > 0) parts += "Время: ${durationText()}"
-        return if (parts.isEmpty()) getString(R.string.app_name) else parts.joinToString("\n")
+        // Пусто — значит пользователь отключил все строки: текст не подставляем,
+        // иначе в уведомлении дублируется название приложения из шапки.
+        return parts.joinToString("\n")
     }
 
     /** Однострочный текст для свёрнутого уведомления: группа + скорость или трафик. */
     private fun collapsedNotificationText(text: String): String {
-        val fallback = text.split('\n').firstOrNull { it.isNotBlank() } ?: text
+        val fallback = text.split('\n').firstOrNull { it.isNotBlank() } ?: ""
         val cfg = notifLines ?: return fallback
         val group = connectionLabel()
         return when {
