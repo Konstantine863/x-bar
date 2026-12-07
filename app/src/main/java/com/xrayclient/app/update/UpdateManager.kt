@@ -1,4 +1,4 @@
-﻿package com.xrayclient.app.update
+package com.xrayclient.app.update
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,19 +26,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * РћР±РЅРѕРІР»РµРЅРёСЏ РёР· GitHub Releases.
+ * Обновления из GitHub Releases.
  *
- * РџСЂРѕРІРµСЂРєР°: РїСЂРё СЃС‚Р°СЂС‚Рµ (РµСЃР»Рё РІРєР»СЋС‡РµРЅРѕ Р°РІС‚РѕРѕР±РЅРѕРІР»РµРЅРёРµ) Рё РІСЂСѓС‡РЅСѓСЋ РёР· РЅР°СЃС‚СЂРѕРµРє.
- * РџРѕ СѓРјРѕР»С‡Р°РЅРёСЋ APK СЃСЂР°Р·Сѓ СЃРєР°С‡РёРІР°РµС‚СЃСЏ (РїСЂРµРґР·Р°РіСЂСѓР·РєР°), РїСЂРѕРіСЂРµСЃСЃ РІРёРґРµРЅ РІ РЅР°СЃС‚СЂРѕР№РєР°С…,
- * РІ РєСЌС€Рµ РґРµСЂР¶РёРј С‚РѕР»СЊРєРѕ Р°РєС‚СѓР°Р»СЊРЅС‹Р№ С„Р°Р№Р», РїРѕ РіРѕС‚РѕРІРЅРѕСЃС‚Рё вЂ” СѓРІРµРґРѕРјР»РµРЅРёРµ СЃ РєРЅРѕРїРєР°РјРё.
+ * Проверка: при старте (если включено автообновление) и вручную из настроек.
+ * По умолчанию APK сразу скачивается (предзагрузка), прогресс виден в настройках,
+ * в кэше держим только актуальный файл, по готовности — уведомление с кнопками.
  */
 object UpdateManager {
 
     private const val TAG = "Update"
     private const val OWNER = "Konstantine863"
     private const val REPO = "x-bar"
-    private const val APP_VERSION = "1.0.4"
-    private const val APP_VERSION_CODE = 10_004
+    private const val APP_VERSION = "1.0.5"
+    private const val APP_VERSION_CODE = 10_005
     private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private const val PREFS = "update_prefs"
     private const val KEY_LAST_CHECK = "last_check"
@@ -51,12 +51,12 @@ object UpdateManager {
 
     const val EXTRA_INSTALL_PATH = "extra_install_path"
 
-    /** Р¤Р°Р·Р° РѕР±РЅРѕРІР»РµРЅРёСЏ РґР»СЏ UI РЅР°СЃС‚СЂРѕРµРє. */
+    /** Фаза обновления для UI настроек. */
     enum class Phase { IDLE, CHECKING, DOWNLOADING, READY, UP_TO_DATE, ERROR }
 
     /**
-     * @param progress 0..1 РїСЂРё [Phase.DOWNLOADING]; РїСЂРё РЅРµРёР·РІРµСЃС‚РЅРѕРј СЂР°Р·РјРµСЂРµ вЂ” 0 РґРѕ РєРѕРЅС†Р°.
-     * @param readyPath СЃРєР°С‡Р°РЅРЅС‹Р№ APK; null вЂ” РІРµСЂСЃРёСЏ РЅР°Р№РґРµРЅР°, РЅРѕ РїСЂРµРґР·Р°РіСЂСѓР·РєР° РІС‹РєР»СЋС‡РµРЅР°.
+     * @param progress 0..1 при [Phase.DOWNLOADING]; при неизвестном размере — 0 до конца.
+     * @param readyPath скачанный APK; null — версия найдена, но предзагрузка выключена.
      */
     data class State(
         val phase: Phase = Phase.IDLE,
@@ -95,36 +95,36 @@ object UpdateManager {
         prefs(context).edit().putBoolean(KEY_PREFETCH, enabled).apply()
     }
 
-    /** Р—Р°РїСѓСЃРєР°РµС‚СЃСЏ РїСЂРё СЃС‚Р°СЂС‚Рµ РїСЂРёР»РѕР¶РµРЅРёСЏ: РЅРµ С‡Р°С‰Рµ СЂР°Р·Р° РІ 6 С‡Р°СЃРѕРІ, РµСЃР»Рё Р°РІС‚РѕРѕР±РЅРѕРІР»РµРЅРёРµ РІРєР»СЋС‡РµРЅРѕ. */
+    /** Запускается при старте приложения: не чаще раза в 6 часов, если автообновление включено. */
     fun checkOnStart(context: Context) {
         val dir = File(context.cacheDir, UPDATE_DIR)
         cleanup(context, File(dir, APK_NAME).takeIf { it.exists() })
         if (OWNER.isBlank()) {
-            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: СЂРµРїРѕР·РёС‚РѕСЂРёР№ РЅРµ РЅР°СЃС‚СЂРѕРµРЅ, РїСЂРѕРІРµСЂРєР° РїСЂРѕРїСѓС‰РµРЅР°")
+            AppLog.d(TAG, "обновления: репозиторий не настроен, проверка пропущена")
             return
         }
         if (!isAutoCheckEnabled(context)) {
-            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: Р°РІС‚РѕРѕР±РЅРѕРІР»РµРЅРёРµ РІС‹РєР»СЋС‡РµРЅРѕ")
+            AppLog.d(TAG, "обновления: автообновление выключено")
             return
         }
         val p = prefs(context)
         val last = p.getLong(KEY_LAST_CHECK, 0L)
         if (System.currentTimeMillis() - last < CHECK_INTERVAL_MS) {
-            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РЅРµРґР°РІРЅРѕ РїСЂРѕРІРµСЂСЏР»Рё, РїСЂРѕРїСѓСЃРєР°РµРј")
+            AppLog.d(TAG, "обновления: недавно проверяли, пропускаем")
             return
         }
         p.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
         check(context)
     }
 
-    /** Р СѓС‡РЅР°СЏ РїСЂРѕРІРµСЂРєР°: Р±РµР· РёРЅС‚РµСЂРІР°Р»Р°, СЃ РїСЂРµРґР·Р°РіСЂСѓР·РєРѕР№ РїРѕ РЅР°СЃС‚СЂРѕР№РєРµ. */
+    /** Ручная проверка: без интервала, с предзагрузкой по настройке. */
     fun check(context: Context) {
         if (_state.value.busy) return
         _state.value = State(phase = Phase.CHECKING)
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { checkAndNotify(context) }
                 .onFailure {
-                    AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РѕС€РёР±РєР° РїСЂРѕРІРµСЂРєРё", it)
+                    AppLog.e(TAG, "обновления: ошибка проверки", it)
                     _state.value = State(phase = Phase.ERROR, error = it.message)
                 }
         }
@@ -133,13 +133,13 @@ object UpdateManager {
     suspend fun checkAndNotify(context: Context) {
         val release = fetchLatest()
         if (release == null) {
-            _state.value = State(phase = Phase.ERROR, error = "РЅРµС‚ СЃРІСЏР·Рё СЃ GitHub")
+            _state.value = State(phase = Phase.ERROR, error = "нет связи с GitHub")
             return
         }
         lastRelease = release
-        AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РїРѕСЃР»РµРґРЅСЏСЏ РІРµСЂСЃРёСЏ ${release.tag} (РєРѕРґ ${release.versionCode})")
+        AppLog.d(TAG, "обновления: последняя версия ${release.tag} (код ${release.versionCode})")
         if (release.versionCode <= APP_VERSION_CODE) {
-            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: СѓСЃС‚Р°РЅРѕРІР»РµРЅР° Р°РєС‚СѓР°Р»СЊРЅР°СЏ РІРµСЂСЃРёСЏ")
+            AppLog.d(TAG, "обновления: установлена актуальная версия")
             cleanup(context, null)
             _state.value = State(phase = Phase.UP_TO_DATE, version = APP_VERSION)
             return
@@ -152,7 +152,7 @@ object UpdateManager {
         downloadRelease(context, release)
     }
 
-    /** РЎРєР°С‡Р°С‚СЊ СѓР¶Рµ РЅР°Р№РґРµРЅРЅРѕРµ РѕР±РЅРѕРІР»РµРЅРёРµ (РµСЃР»Рё РїСЂРµРґР·Р°РіСЂСѓР·РєР° РІС‹РєР»СЋС‡РµРЅР°). */
+    /** Скачать уже найденное обновление (если предзагрузка выключена). */
     fun downloadNow(context: Context) {
         val release = lastRelease ?: run {
             check(context)
@@ -163,7 +163,7 @@ object UpdateManager {
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { downloadRelease(context, release) }
                 .onFailure {
-                    AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РѕС€РёР±РєР° Р·Р°РіСЂСѓР·РєРё", it)
+                    AppLog.e(TAG, "обновления: ошибка загрузки", it)
                     _state.value = State(phase = Phase.ERROR, version = release.tag, error = it.message)
                 }
         }
@@ -174,7 +174,7 @@ object UpdateManager {
         val file = download(context, release) { percent ->
             _state.value = State(phase = Phase.DOWNLOADING, version = release.tag, progress = percent)
         } ?: run {
-            _state.value = State(phase = Phase.ERROR, version = release.tag, error = "Р·Р°РіСЂСѓР·РєР° РЅРµ СѓРґР°Р»Р°СЃСЊ")
+            _state.value = State(phase = Phase.ERROR, version = release.tag, error = "загрузка не удалась")
             return
         }
         cleanup(context, file)
@@ -182,22 +182,22 @@ object UpdateManager {
         notifyAvailable(context, release, file)
     }
 
-    /** РЈСЃС‚Р°РЅРѕРІРєР° APK РїРѕ РїСѓС‚Рё РёР· СѓРІРµРґРѕРјР»РµРЅРёСЏ. */
+    /** Установка APK по пути из уведомления. */
     fun installFromPath(context: Context, path: String?) {
         if (path.isNullOrBlank()) return
         installDownloaded(context, File(path))
     }
 
-    /** РћС‚РєСЂС‹РІР°РµС‚ СЃРёСЃС‚РµРјРЅС‹Р№ СѓСЃС‚Р°РЅРѕРІС‰РёРє РґР»СЏ СЃРєР°С‡Р°РЅРЅРѕРіРѕ APK. */
+    /** Открывает системный установщик для скачанного APK. */
     fun installDownloaded(context: Context, file: File) {
         if (!file.exists()) {
-            AppLog.e(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: С„Р°Р№Р» РЅРµ РЅР°Р№РґРµРЅ ${file.absolutePath}")
+            AppLog.e(TAG, "установка: файл не найден ${file.absolutePath}")
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
-            AppLog.w(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: РЅРµС‚ СЂР°Р·СЂРµС€РµРЅРёСЏ РЅР° СѓСЃС‚Р°РЅРѕРІРєСѓ РёР· СЌС‚РѕРіРѕ РёСЃС‚РѕС‡РЅРёРєР°, РѕС‚РєСЂС‹РІР°СЋ РЅР°СЃС‚СЂРѕР№РєРё")
+            AppLog.w(TAG, "установка: нет разрешения на установку из этого источника, открываю настройки")
             runCatching {
                 context.startActivity(
                     Intent(
@@ -205,7 +205,7 @@ object UpdateManager {
                         Uri.parse("package:${context.packageName}"),
                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-            }.onFailure { AppLog.e(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: РЅРµ СѓРґР°Р»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ РЅР°СЃС‚СЂРѕР№РєРё РЅРµРёР·РІРµСЃС‚РЅС‹С… РёСЃС‚РѕС‡РЅРёРєРѕРІ", it) }
+            }.onFailure { AppLog.e(TAG, "установка: не удалось открыть настройки неизвестных источников", it) }
             return
         }
         runCatching {
@@ -214,19 +214,19 @@ object UpdateManager {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            AppLog.d(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: Р·Р°РїСѓСЃРєР°СЋ СѓСЃС‚Р°РЅРѕРІС‰РёРє РґР»СЏ ${file.absolutePath}")
+            AppLog.d(TAG, "установка: запускаю установщик для ${file.absolutePath}")
             context.startActivity(intent)
-        }.onFailure { AppLog.e(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: РЅРµ СѓРґР°Р»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ APK", it) }
+        }.onFailure { AppLog.e(TAG, "установка: не удалось открыть APK", it) }
     }
 
-    /** Р’ РєСЌС€Рµ РѕР±РЅРѕРІР»РµРЅРёР№ РґРµСЂР¶РёРј С‚РѕР»СЊРєРѕ [keep] (Р°РєС‚СѓР°Р»СЊРЅС‹Р№ APK); РїСЂРѕС‡РёРµ APK Рё .part СѓРґР°Р»СЏРµРј. */
+    /** В кэше обновлений держим только [keep] (актуальный APK); прочие APK и .part удаляем. */
     fun cleanup(context: Context, keep: File?) {
         val dir = File(context.cacheDir, UPDATE_DIR)
         val keepName = keep?.name
         dir.listFiles()?.forEach { file ->
             val removable = file.name.endsWith(".apk", true) || file.name.endsWith(".part", true)
             if (removable && file.name != keepName) {
-                if (file.deleteRecursively()) AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: СѓРґР°Р»С‘РЅ СЃС‚Р°СЂС‹Р№ С„Р°Р№Р» ${file.name}")
+                if (file.deleteRecursively()) AppLog.d(TAG, "обновления: удалён старый файл ${file.name}")
             }
         }
     }
@@ -248,7 +248,7 @@ object UpdateManager {
             }
         }
         if (apkUrl == null) {
-            AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РІ СЂРµР»РёР·Рµ $tag РЅРµС‚ APK")
+            AppLog.e(TAG, "обновления: в релизе $tag нет APK")
             return@withContext null
         }
         Release(tag = tag, versionCode = versionCodeOf(tag), apkUrl = apkUrl)
@@ -288,12 +288,12 @@ object UpdateManager {
             } finally {
                 conn.disconnect()
             }
-            if (!tmp.renameTo(target)) throw IOException("РЅРµ СѓРґР°Р»РѕСЃСЊ РїРµСЂРµРёРјРµРЅРѕРІР°С‚СЊ С„Р°Р№Р»")
-            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: СЃРєР°С‡Р°РЅ ${release.tag}, ${target.length()} Р±Р°Р№С‚")
+            if (!tmp.renameTo(target)) throw IOException("не удалось переименовать файл")
+            AppLog.d(TAG, "обновления: скачан ${release.tag}, ${target.length()} байт")
             target
         }.onFailure {
             tmp.delete()
-            AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РЅРµ СѓРґР°Р»РѕСЃСЊ СЃРєР°С‡Р°С‚СЊ APK", it)
+            AppLog.e(TAG, "обновления: не удалось скачать APK", it)
         }.getOrNull()
     }
 
@@ -303,9 +303,9 @@ object UpdateManager {
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    "РћР±РЅРѕРІР»РµРЅРёСЏ РїСЂРёР»РѕР¶РµРЅРёСЏ",
+                    "Обновления приложения",
                     NotificationManager.IMPORTANCE_HIGH,
-                ).apply { description = "РќРѕРІС‹Рµ РІРµСЂСЃРёРё X-BAR" }
+                ).apply { description = "Новые версии X-BAR" }
             )
         }
         val later = PendingIntent.getActivity(
@@ -356,13 +356,13 @@ object UpdateManager {
                 setRequestProperty("User-Agent", "X-BAR/$APP_VERSION")
             }
             if (conn.responseCode !in 200..299) {
-                AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: GitHub РІРµСЂРЅСѓР» HTTP ${conn.responseCode}")
+                AppLog.e(TAG, "обновления: GitHub вернул HTTP ${conn.responseCode}")
                 null
             } else {
                 conn.inputStream.bufferedReader().use { it.readText() }
             }
         } catch (e: Exception) {
-            AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: Р·Р°РїСЂРѕСЃ Рє GitHub РЅРµ СѓРґР°Р»СЃСЏ", e)
+            AppLog.e(TAG, "обновления: запрос к GitHub не удался", e)
             null
         } finally {
             conn?.disconnect()

@@ -77,7 +77,7 @@ fun PingScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         method = ds.loadPingMethod()
         viaProxy = ds.loadPingViaProxyMode()
-        timeout = (ds.loadPingTimeout().toIntOrNull() ?: 13).coerceIn(5, 15).toFloat()
+        timeout = (ds.loadPingTimeout().toIntOrNull() ?: 5).coerceIn(5, 15).toFloat()
         testUrl = ds.loadPingUrl()
         result = ds.loadPingResult()
     }
