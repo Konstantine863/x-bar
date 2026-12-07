@@ -170,8 +170,9 @@ class ExtendedUiTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitAppWindow()
             openSettings()
-            // Тумблеры живут в категории «Поведение». Она может быть уже раскрыта после
-            // предыдущего теста, поэтому кликаем только если строк ещё нет.
+            // Тумблеры лежат внутри «Настройки приложения» → «Поведение».
+            tapText("Настройки приложения")
+            awaitObject(By.text("Тёмная тема"), "Раздел «Настройки приложения» не раскрылся")
             if (!device.hasObject(By.text("Автозапуск"))) {
                 ensureVisibleText("Поведение")
                 tapText("Поведение")
