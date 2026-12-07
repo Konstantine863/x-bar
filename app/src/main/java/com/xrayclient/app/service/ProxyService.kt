@@ -380,11 +380,11 @@ class ProxyService : VpnService() {
                     val tunStartedAt = System.currentTimeMillis()
                     AppLog.d(
                         TAG,
-                        "[TUN] Builder: session=BAR-COM, addr=10.1.10.1/30, route=0.0.0.0/0, " +
+                        "[TUN] Builder: session=X-BAR, addr=10.1.10.1/30, route=0.0.0.0/0, " +
                             "dns=1.1.1.1, mtu=8500"
                     )
                     val builder = Builder()
-                        .setSession("BAR-COM")
+                        .setSession("X-BAR")
                         .addAddress("10.1.10.1", 30)
                         .addRoute("0.0.0.0", 0)
                         .addDnsServer("1.1.1.1")
