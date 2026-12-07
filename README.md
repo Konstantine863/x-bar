@@ -6,6 +6,7 @@ Android VPN client built around [Xray-core](https://github.com/XTLS/Xray-core) �
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white)
 ![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4)
 ![Version](https://img.shields.io/badge/version-1.0.2-A78BFA)
+[![CI](https://github.com/Konstantine863/x-bar/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Konstantine863/x-bar/actions/workflows/ci.yml)
 
 X-BAR connects to a provider panel (Marzban / Remnawave-style subscription URLs), shows the node groups the panel exposes, and runs the selected outbound through Xray-core with `VpnService` + a SOCKS inbound. Traffic limits, provider ordering, group pinning and the JSON view of the generated config all live in one dark-purple UI. No account database, no telemetry, no analytics SDKs.
 
@@ -101,6 +102,14 @@ The repository ships the prebuilt native pieces the app links against, so no ext
 - `app/libs/libv2ray.aar` — Xray-core Android wrapper;
 - `app/libs/hevtunnel-1.0.1.aar` — HEV tunnel helper;
 - `app/src/main/jniLibs/arm64-v8a/*.so` — on-device assistant runtime.
+
+## CI
+
+Every push to `main` and every pull request runs the [`ci.yml`](.github/workflows/ci.yml) workflow ([Actions](https://github.com/Konstantine863/x-bar/actions/workflows/ci.yml)):
+
+- **Build & unit tests** — JDK 17, `testDebugUnitTest` and `assembleDebug`; the APK is uploaded as a build artifact.
+- **Instrumented smoke tests** — API 33 emulator: app start, «О приложении → Обновление → Проверить», `versionName == BuildConfig`.
+- **Upgrade check** — downloads the previous release APK, re-signs both APKs with a throwaway CI key, installs old → new with `adb install -r`, compares `versionName`, launches the app and fails on `FATAL EXCEPTION` / `ANR` in logcat.
 
 ## Install
 
