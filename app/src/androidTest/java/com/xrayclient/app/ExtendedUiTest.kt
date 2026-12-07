@@ -170,8 +170,10 @@ class ExtendedUiTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitAppWindow()
             openSettings()
-            tapText("Настройки приложения")
-            awaitObject(By.text("Тёмная тема"), "Раздел «Настройки приложения» не раскрылся")
+            // Тумблеры живут в категории «Поведение» — раскрываем её, иначе строк в дереве нет.
+            ensureVisibleText("Поведение")?.click()
+            device.waitForIdle(300)
+            awaitObject(By.text("Автозапуск"), "Категория «Поведение» не раскрылась")
 
             labels.forEach { label ->
                 val before = switchState(label)
@@ -217,6 +219,10 @@ class ExtendedUiTest {
             openSettings()
             tapText("О приложении")
             awaitObject(By.text("Проект на GitHub"), "Раздел «О приложении» не раскрылся")
+
+            // Блок обновлений — отдельная категория ниже «О приложении».
+            ensureVisibleText("Обновление")?.click()
+            device.waitForIdle(300)
 
             val checkButton = ensureVisibleText("Проверить")
             assertNotNull("В блоке «Обновление» нет кнопки «Проверить»", checkButton)
