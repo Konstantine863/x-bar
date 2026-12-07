@@ -16,6 +16,8 @@ android {
         versionCode = 3
         versionName = "1.0.2"
 
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -28,13 +30,15 @@ android {
         }
     }
 
+    // CI собирает на JDK 17 (см. .github/workflows/ci.yml), поэтому цель — 17.
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_24
-        targetCompatibility = JavaVersion.VERSION_24
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // llama.cpp РёСЃРїРѕР»РЅСЏРµС‚СЃСЏ РёР· nativeLibraryDir вЂ” Р±РёР±Р»РёРѕС‚РµРєРё РґРѕР»Р¶РЅС‹ Р»РµР¶Р°С‚СЊ РЅР° РґРёСЃРєРµ.
@@ -42,6 +46,12 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -80,5 +90,16 @@ dependencies {
     // РЇРґСЂРѕ РїСЂРѕРєСЃРё: xray-core (gomobile) Рё tun2socks
     implementation(files("libs/libv2ray.aar"))
     implementation(files("libs/hevtunnel-1.0.1.aar"))
+
+    // JVM unit-тесты
+    testImplementation("junit:junit:4.13.2")
+
+    // Instrumented smoke-тесты (эмулятор)
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }
 
