@@ -1,0 +1,1565 @@
+package com.xrayclient.app.ui.screens
+
+import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
+import com.xrayclient.app.service.ProxyService
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.annotation.StringRes
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.navigation.NavController
+import com.xrayclient.app.R
+import com.xrayclient.app.data.DataStoreManager
+import com.xrayclient.app.model.Features
+import com.xrayclient.app.model.Managed
+import com.xrayclient.app.model.Provider
+import com.xrayclient.app.ui.components.GradientTitle
+import com.xrayclient.app.ui.components.XrayBackground
+import com.xrayclient.app.ui.theme.BackgroundStyle
+import com.xrayclient.app.ui.theme.XrayTheme
+import com.xrayclient.app.ui.theme.ThemeManager
+import com.xrayclient.app.util.AppLog
+import com.xrayclient.app.util.BackupManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val TAG = "Settings"
+private const val DEV_CODE = "68680648"
+private const val DEV_TAPS_REQUIRED = 10
+
+private enum class TunnelScreen { INBOUNDS, VPN, MUX, PER_APP, ROUTING, PING, BACKGROUND }
+
+/** Пресеты цвета шрифта; argb = null — цвет из темы. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TextColorSelector(
+    titleRes: Int,
+    selected: Int?,
+    onSelect: (Int?) -> Unit
+) {
+    Column(modifier = Modifier.padding(16.dp)) {
+        Text(
+            text = stringResource(titleRes),
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TEXT_COLORS.forEach { preset ->
+                val isSelected = if (preset.argb == null) selected == null else selected == preset.argb
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelect(preset.argb) },
+                    label = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (preset.argb != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(preset.argb))
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(stringResource(preset.labelRes))
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+private data class TextColorPreset(val argb: Int?, val labelRes: Int)
+
+private val TEXT_COLORS = listOf(
+    TextColorPreset(null, R.string.text_color_theme),
+    TextColorPreset(0xFFFFFFFF.toInt(), R.string.text_color_white),
+    TextColorPreset(0xFF121212.toInt(), R.string.text_color_black),
+    TextColorPreset(0xFFBDBDBD.toInt(), R.string.text_color_gray),
+    TextColorPreset(0xFFB39DDB.toInt(), R.string.text_color_purple),
+    TextColorPreset(0xFF90CAF9.toInt(), R.string.text_color_blue),
+    TextColorPreset(0xFFA5D6A7.toInt(), R.string.text_color_green),
+    TextColorPreset(0xFFFFCC80.toInt(), R.string.text_color_amber),
+    TextColorPreset(0xFFF48FB1.toInt(), R.string.text_color_pink)
+)
+
+@Composable
+fun SettingsScreen(
+    navController: NavController,
+    darkMode: Boolean,
+    onDarkModeChange: (Boolean) -> Unit,
+    themeName: String,
+    onThemeSelected: (String) -> Unit,
+    background: BackgroundStyle,
+    onBackgroundChange: (BackgroundStyle) -> Unit,
+    fontScale: Float,
+    onFontScaleChange: (Float) -> Unit,
+    textColor: Int?,
+    onTextColorChange: (Int?) -> Unit,
+    menuTextColor: Int?,
+    onMenuTextColorChange: (Int?) -> Unit
+) {
+    var screen by remember { mutableStateOf<TunnelScreen?>(null) }
+    val current = screen
+    if (current != null) {
+        val back: () -> Unit = { screen = null }
+        when (current) {
+            TunnelScreen.INBOUNDS -> InboundsScreen(onBack = back)
+            TunnelScreen.VPN -> VpnSettingsScreen(onBack = back)
+            TunnelScreen.MUX -> MuxScreen(onBack = back)
+            TunnelScreen.PER_APP -> AppProxyScreen(onBack = back)
+            TunnelScreen.ROUTING -> RoutingScreen(onBack = back)
+            TunnelScreen.PING -> PingScreen(onBack = back)
+            TunnelScreen.BACKGROUND -> BackgroundScreen(
+                onBack = back,
+                background = background,
+                onBackgroundChange = onBackgroundChange
+            )
+        }
+    } else {
+        SettingsContent(
+            navController = navController,
+            darkMode = darkMode,
+            onDarkModeChange = onDarkModeChange,
+            themeName = themeName,
+            onThemeSelected = onThemeSelected,
+            background = background,
+            fontScale = fontScale,
+            onFontScaleChange = onFontScaleChange,
+            textColor = textColor,
+            onTextColorChange = onTextColorChange,
+            menuTextColor = menuTextColor,
+            onMenuTextColorChange = onMenuTextColorChange,
+            onOpenTunnel = { screen = it }
+        )
+    }
+}
+
+@Suppress("DEPRECATION")
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsContent(
+    navController: NavController,
+    darkMode: Boolean,
+    onDarkModeChange: (Boolean) -> Unit,
+    themeName: String,
+    onThemeSelected: (String) -> Unit,
+    background: BackgroundStyle,
+    fontScale: Float,
+    onFontScaleChange: (Float) -> Unit,
+    textColor: Int?,
+    onTextColorChange: (Int?) -> Unit,
+    menuTextColor: Int?,
+    onMenuTextColorChange: (Int?) -> Unit,
+    onOpenTunnel: (TunnelScreen) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val dataStoreManager = remember { DataStoreManager(context.applicationContext) }
+
+    var autoStart by remember { mutableStateOf(false) }
+    var watchdogEnabled by remember { mutableStateOf(false) }
+    var notifSpeed by remember { mutableStateOf(false) }
+    var notifTraffic by remember { mutableStateOf(false) }
+    var notifConnection by remember { mutableStateOf(false) }
+    var notifDuration by remember { mutableStateOf(false) }
+    var notifIp by remember { mutableStateOf(false) }
+    var pingMethod by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_METHOD) }
+    var pingViaProxy by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_VIAPROXY) }
+    var pingTimeout by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_TIMEOUT) }
+    var sortType by remember { mutableStateOf("without") }
+    var collapse by remember { mutableStateOf(true) }
+    var autoUpdateMinutes by remember { mutableStateOf(0) }
+    var pingOnOpen by remember { mutableStateOf(false) }
+    var pingOnStartup by remember { mutableStateOf(false) }
+    var pingOnConnect by remember { mutableStateOf(false) }
+    var pingOnUpdate by remember { mutableStateOf(false) }
+    var muxEnable by remember { mutableStateOf(true) }
+    var hideConnectButton by remember { mutableStateOf(false) }
+    var socksPort by remember { mutableStateOf("10808") }
+    var httpOn by remember { mutableStateOf(false) }
+    var httpPort by remember { mutableStateOf("10809") }
+    var muxTcp by remember { mutableStateOf("8") }
+    var muxXudp by remember { mutableStateOf("8") }
+    var muxQuic by remember { mutableStateOf("skip") }
+    var fragment by remember { mutableStateOf(false) }
+    var lan by remember { mutableStateOf(false) }
+    var perAppMode by remember { mutableStateOf("off") }
+    var perAppSelected by remember { mutableStateOf(0) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var devMode by remember { mutableStateOf(false) }
+    var devMenuEnabled by remember { mutableStateOf(true) }
+    var showDevDialog by remember { mutableStateOf(false) }
+    var devCode by remember { mutableStateOf("") }
+    var aboutClicks by remember { mutableIntStateOf(0) }
+    var hwid by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        hwid = runCatching { DataStoreManager(context.applicationContext).getOrCreateHwid() }.getOrNull()
+    }
+    var providers by remember { mutableStateOf<List<Provider>>(emptyList()) }
+
+    // 10 подряд нажатий на «О приложении»; пауза 3 с обнуляет счётчик.
+    LaunchedEffect(aboutClicks) {
+        if (aboutClicks > 0) {
+            delay(3000)
+            aboutClicks = 0
+        }
+    }
+    // Разделы настроек свёрнуты по умолчанию: раскрывается только тот, что нужен.
+    var expandedSections by remember { mutableStateOf(setOf<String>()) }
+    fun toggleSection(key: String) {
+        expandedSections = if (key in expandedSections) expandedSections - key else expandedSections + key
+        if (key == "app" && key in expandedSections) {
+            expandedSections = expandedSections + "interface" + "notification"
+        }
+    }
+
+    @Composable
+    fun Section(key: String, titleRes: Int, content: @Composable () -> Unit) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { toggleSection(key) }
+                .padding(horizontal = 4.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = MaterialTheme.typography.titleSmall.fontSize * 2,
+                    lineHeight = MaterialTheme.typography.titleSmall.lineHeight * 2
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = if (key in expandedSections) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        // Раскрываем без expand/shrink-анимации: при ней старые строки остаются
+        // в слое и «наползают» на новые (прозрачный фон экрана не затирает область).
+        if (key in expandedSections) {
+            content()
+        }
+    }
+
+    suspend fun reloadProviders() {
+        providers = dataStoreManager.loadProviders()
+    }
+
+    suspend fun reloadSettings() {
+        autoStart = dataStoreManager.loadAutoStart()
+        watchdogEnabled = dataStoreManager.loadWatchdogEnabled()
+        dataStoreManager.loadNotificationLines().also { lines ->
+            notifSpeed = lines.speed
+            notifTraffic = lines.traffic
+            notifConnection = lines.connection
+            notifDuration = lines.duration
+            notifIp = lines.ip
+        }
+        pingMethod = dataStoreManager.loadPingMethod()
+        pingViaProxy = dataStoreManager.loadPingViaProxyMode()
+        pingTimeout = dataStoreManager.loadPingTimeout()
+        sortType = dataStoreManager.loadSortType()
+        collapse = dataStoreManager.loadCollapse()
+        autoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutes()
+        pingOnOpen = dataStoreManager.loadPingOnOpen()
+        pingOnStartup = dataStoreManager.loadPingOnStartup()
+        pingOnConnect = dataStoreManager.loadPingOnConnect()
+        pingOnUpdate = dataStoreManager.loadPingOnUpdate()
+        muxEnable = dataStoreManager.loadMux()
+        hideConnectButton = dataStoreManager.loadHideConnectButton()
+        socksPort = dataStoreManager.loadSocksPort()
+        httpOn = dataStoreManager.loadHttpInbound()
+        httpPort = dataStoreManager.loadHttpPort()
+        muxTcp = dataStoreManager.loadMuxTcp()
+        muxXudp = dataStoreManager.loadMuxXudp()
+        muxQuic = dataStoreManager.loadMuxQuic()
+        fragment = dataStoreManager.loadFragment()
+        lan = dataStoreManager.loadLan()
+        perAppMode = dataStoreManager.loadPerAppMode()
+        perAppSelected = dataStoreManager.loadPerAppList().size
+        devMode = dataStoreManager.loadDevMode()
+        devMenuEnabled = dataStoreManager.loadDevMenuEnabled()
+        reloadProviders()
+    }
+
+    LaunchedEffect(Unit) {
+        reloadSettings()
+    }
+
+    fun selectSortType(type: String) {
+        sortType = type
+        scope.launch {
+            dataStoreManager.saveSortType(type)
+            AppLog.i(TAG, "сортировка: $type")
+        }
+    }
+
+    val versionName = remember {
+        val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+        packageInfo.versionName ?: context.getString(R.string.unknown)
+    }
+
+    // Версию ядра отдаёт gomobile-обёртка; если ABI не подошла — показываем «н/д».
+    val xrayVersion = remember {
+        runCatching { libv2ray.Libv2ray.checkVersionX() }.getOrElse {
+            AppLog.w(TAG, "checkVersionX недоступен: ${it.message}")
+            context.getString(R.string.unknown)
+        }
+    }
+
+    val logFile = remember { AppLog.logFile(context) }
+    val logPath = remember { logFile.absolutePath }
+
+    fun shareLog() {
+        try {
+            if (!logFile.exists() || logFile.length() == 0L) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.logs_empty),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                logFile
+            )
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.logs_share_subject))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(sendIntent, context.getString(R.string.logs_share))
+            )
+        } catch (e: Exception) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.logs_share_failed),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    fun clearLog() {
+        try {
+            logFile.parentFile?.mkdirs()
+            logFile.writeText("")
+            Toast.makeText(
+                context,
+                context.getString(R.string.logs_cleared),
+                Toast.LENGTH_SHORT
+            ).show()
+        } catch (e: Exception) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.logs_clear_failed),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // Экспорт: системный диалог выбора файла, запись JSON на IO-потоке.
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val providersCount = dataStoreManager.loadProviders().size
+                val serversCount = dataStoreManager.loadServers().size
+                val text = BackupManager.export(context)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException(context.getString(R.string.backup_export_failed))
+                }
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.backup_exported, providersCount, serversCount),
+                    Toast.LENGTH_SHORT
+                ).show()
+                AppLog.i(TAG, "экспорт: провайдеров=$providersCount, узлов=$serversCount, символов=${text.length}")
+            } catch (e: Exception) {
+                AppLog.e(TAG, "экспорт не удался", e)
+                Toast.makeText(context, R.string.backup_export_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // Импорт: читаем выбранный файл, применяем и перечитываем состояния экрана.
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IllegalStateException("Не удалось открыть файл")
+                }
+                val result = BackupManager.import(context, text)
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.backup_imported, result.providers, result.servers),
+                    Toast.LENGTH_SHORT
+                ).show()
+                AppLog.i(
+                    TAG,
+                    "импорт: провайдеров=${result.providers}, узлов=${result.servers}, настроек=${result.settings}"
+                )
+                reloadSettings()
+            } catch (e: Exception) {
+                AppLog.e(TAG, "импорт не удался: ${e.message}", e)
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.backup_failed, e.message ?: e.javaClass.simpleName),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    XrayBackground {
+    Scaffold(
+        containerColor = Color.Transparent,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { GradientTitle(stringResource(R.string.settings_title)) },
+                navigationIcon = {
+                    IconButton(onClick = { navController.popBackStack() }) {
+                        Icon(
+                            Icons.Default.ArrowBack,
+                            contentDescription = stringResource(R.string.back)
+                        )
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+        Section("app", R.string.app_settings_title) {
+        SettingsSectionTitle(stringResource(R.string.section_interface))
+            SettingsCard {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.dark_mode),
+                    note = stringResource(R.string.dark_mode_description),
+                    checked = darkMode,
+                    onCheckedChange = onDarkModeChange
+                )
+                Divider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showThemeDialog = true }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Palette, contentDescription = null)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.theme_selection),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = ThemeManager.displayNameRes(themeName)
+                                ?.let { stringResource(it) } ?: themeName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Divider()
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.font_size_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            0.9f to R.string.font_size_small,
+                            1f to R.string.font_size_normal,
+                            1.15f to R.string.font_size_large,
+                            1.3f to R.string.font_size_xl
+                        ).forEach { (scale, labelRes) ->
+                            FilterChip(
+                                selected = kotlin.math.abs(fontScale - scale) < 0.01f,
+                                onClick = { onFontScaleChange(scale) },
+                                label = { Text(stringResource(labelRes)) }
+                            )
+                        }
+                    }
+                }
+                Divider()
+                TextColorSelector(
+                    titleRes = R.string.text_color_title,
+                    selected = textColor,
+                    onSelect = onTextColorChange
+                )
+                Divider()
+                TextColorSelector(
+                    titleRes = R.string.text_color_menu_title,
+                    selected = menuTextColor,
+                    onSelect = onMenuTextColorChange
+                )
+                Divider()
+                SettingsNavigateRow(
+                    title = stringResource(R.string.background_title),
+                    note = backgroundLabel(background),
+                    onClick = { onOpenTunnel(TunnelScreen.BACKGROUND) }
+                )
+            }
+
+            // hide-settings из подписки относится только к JSON-конфигу подключения (кнопка «›»),
+            // разделы настроек приложения остаются доступны.
+            SettingsSectionTitle(stringResource(R.string.section_notification))
+            SettingsCard {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.notif_line_connection),
+                    note = stringResource(R.string.notif_line_connection_note),
+                    checked = notifConnection,
+                    onCheckedChange = { checked ->
+                        notifConnection = checked
+                        scope.launch { dataStoreManager.saveNotificationLine("connection", checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.notif_line_speed),
+                    note = stringResource(R.string.notif_line_speed_note),
+                    checked = notifSpeed,
+                    onCheckedChange = { checked ->
+                        notifSpeed = checked
+                        scope.launch { dataStoreManager.saveNotificationLine("speed", checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.notif_line_traffic),
+                    note = stringResource(R.string.notif_line_traffic_note),
+                    checked = notifTraffic,
+                    onCheckedChange = { checked ->
+                        notifTraffic = checked
+                        scope.launch { dataStoreManager.saveNotificationLine("traffic", checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.notif_line_duration),
+                    note = stringResource(R.string.notif_line_duration_note),
+                    checked = notifDuration,
+                    onCheckedChange = { checked ->
+                        notifDuration = checked
+                        scope.launch { dataStoreManager.saveNotificationLine("duration", checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.notif_line_ip),
+                    note = stringResource(R.string.notif_line_ip_note),
+                    checked = notifIp,
+                    onCheckedChange = { checked ->
+                        notifIp = checked
+                        scope.launch { dataStoreManager.saveNotificationLine("ip", checked) }
+                    }
+                )
+            }
+
+            SettingsSectionTitle(stringResource(R.string.section_behavior))
+            SettingsCard {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.auto_start),
+                    note = stringResource(R.string.auto_start_description),
+                    checked = autoStart,
+                    onCheckedChange = { checked ->
+                        autoStart = checked
+                        scope.launch { dataStoreManager.saveAutoStart(checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.watchdog_title),
+                    note = stringResource(R.string.watchdog_note),
+                    checked = watchdogEnabled,
+                    onCheckedChange = { checked ->
+                        watchdogEnabled = checked
+                        scope.launch { dataStoreManager.saveWatchdogEnabled(checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.hide_connect_title),
+                    note = stringResource(R.string.hide_connect_note),
+                    checked = hideConnectButton,
+                    onCheckedChange = { checked ->
+                        hideConnectButton = checked
+                        scope.launch { dataStoreManager.saveHideConnectButton(checked) }
+                    }
+                )
+            }
+
+            SettingsSectionTitle(stringResource(R.string.section_backup))
+            SettingsCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { exportLauncher.launch("barcom-backup.json") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.backup_export))
+                    }
+                    Divider()
+                    OutlinedButton(
+                        onClick = { importLauncher.launch(arrayOf("application/json")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.backup_import))
+                    }
+                }
+            }
+
+        }
+
+            Section("subs", R.string.section_subs) {
+            SettingsCard {
+                // Функции, реально переданные подпиской (в т.ч. автообновление подписки).
+                val transmittedKeys = Features.ORDER.filter { key ->
+                    providers.any { it.featureTransmitted(key) }
+                }
+                transmittedKeys.forEachIndexed { index, key ->
+                    val titleRes = when (key) {
+                        Features.AUTO_UPDATE -> R.string.feature_auto_update
+                        Features.NODE_LIST -> R.string.feature_node_list
+                        Features.PROVIDER_LIST -> R.string.feature_provider_list
+                        Features.RULE_LIST -> R.string.feature_rule_list
+                        Features.BANNER -> R.string.feature_banner
+                        Features.UPDATE_BUTTON -> R.string.feature_update_button
+                        else -> null
+                    } ?: return@forEachIndexed
+                    val enabled = providers.any { it.isFeatureEnabled(key) }
+                    if (index > 0) Divider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(titleRes),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = stringResource(R.string.feature_transmitted),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { checked ->
+                                scope.launch {
+                                    val affected = dataStoreManager.loadProviders()
+                                        .filter { it.featureTransmitted(key) }
+                                    affected.forEach { provider ->
+                                        if (checked) {
+                                            dataStoreManager.enableFeature(provider.id, key)
+                                        } else {
+                                            dataStoreManager.disableFeature(provider.id, key)
+                                        }
+                                    }
+                                    AppLog.i(
+                                        TAG,
+                                        "Функция $key ${if (checked) "включена" else "выключена"} " +
+                                            "у ${affected.size} провайдер(ов)"
+                                    )
+                                    reloadProviders()
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (transmittedKeys.isNotEmpty()) Divider()
+
+                // Сортировка провайдеров в списке (ключ подписки приоритетнее локального выбора).
+                val subSort = providers.firstNotNullOfOrNull { provider ->
+                    provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)
+                        ?.lowercase()
+                        ?.takeIf { it == "alphabet" || it == "ping" || it == "without" }
+                }
+                val effectiveSort = subSort ?: sortType
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.sort_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    if (subSort != null) {
+                        Text(
+                            text = stringResource(R.string.param_from_subscription, subSort),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    listOf(
+                        "without" to R.string.sort_without,
+                        "alphabet" to R.string.sort_alphabet,
+                        "ping" to R.string.sort_ping
+                    ).forEach { (key, labelRes) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectSortType(key) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = effectiveSort == key,
+                                onClick = { selectSortType(key) }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                    }
+                }
+
+                Divider()
+                // Тайминг автообновления: свой интервал быстрее/реже, чем в подписке.
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.auto_update_interval),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    listOf(
+                        0 to R.string.auto_interval_from_sub,
+                        15 to R.string.auto_interval_15,
+                        60 to R.string.auto_interval_60,
+                        240 to R.string.auto_interval_240
+                    ).forEach { (minutes, labelRes) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    autoUpdateMinutes = minutes
+                                    scope.launch { dataStoreManager.saveAutoUpdateMinutes(minutes) }
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = autoUpdateMinutes == minutes,
+                                onClick = {
+                                    autoUpdateMinutes = minutes
+                                    scope.launch { dataStoreManager.saveAutoUpdateMinutes(minutes) }
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                    }
+                }
+
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.collapse_title),
+                    note = stringResource(R.string.collapse_note),
+                    checked = collapse,
+                    onCheckedChange = { checked ->
+                        collapse = checked
+                        scope.launch { dataStoreManager.saveCollapse(checked) }
+                    }
+                )
+            }
+                val applicable = Managed.ORDER.filter { key ->
+                    key in Managed.APPLIED && providers.any { provider ->
+                        provider.param(key)?.let { paramIsBooleanLike(it) } == true
+                    }
+                }
+                Managed.Category.ORDER
+                    .filter { it != Managed.Category.CONNECTION }
+                    .forEach { cat ->
+                        val keys = applicable.filter { Managed.category(it) == cat }
+                        if (keys.isNotEmpty()) {
+                            SettingsSectionTitle(stringResource(categoryTitle(cat)))
+                    SettingsCard {
+                        keys.forEachIndexed { index, key ->
+                            val titleRes = Managed.labelRes(key) ?: return@forEachIndexed
+                            val enabled = providers.any { it.isParamEnabled(key) }
+                            if (index > 0) Divider()
+                            SettingsSwitchRow(
+                                title = stringResource(titleRes),
+                                checked = enabled,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        val affected = dataStoreManager.loadProviders()
+                                            .filter { key in it.params }
+                                        affected.forEach { provider ->
+                                            if (checked) {
+                                                dataStoreManager.enableParam(provider.id, key)
+                                            } else {
+                                                dataStoreManager.disableParam(provider.id, key)
+                                            }
+                                        }
+                                        AppLog.i(
+                                            TAG,
+                                            "Параметр $key ${if (checked) "включён" else "выключен"} " +
+                                                "у ${affected.size} провайдер(ов)"
+                                        )
+                                        reloadProviders()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                        }
+                    }
+            }
+
+            Section("ping", R.string.section_ping) {
+            SettingsCard {
+                val methodLabel = when (pingMethod) {
+                    "proxy-get" -> R.string.ping_method_proxy_get
+                    "tcp" -> R.string.ping_method_tcp
+                    "icmp" -> R.string.ping_method_icmp
+                    "tunnel" -> R.string.ping_method_tunnel
+                    else -> R.string.ping_method_proxy_head
+                }
+                val modeLabel = if (pingViaProxy == "keepalive") {
+                    R.string.ping_viaproxy_keepalive
+                } else {
+                    R.string.ping_viaproxy_double
+                }
+                SettingsNavigateRow(
+                    title = stringResource(R.string.settings_ping_row),
+                    note = stringResource(
+                        R.string.ping_summary,
+                        stringResource(methodLabel),
+                        stringResource(modeLabel),
+                        pingTimeout
+                    ),
+                    onClick = { onOpenTunnel(TunnelScreen.PING) }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.ping_on_open_title),
+                    note = stringResource(R.string.ping_on_open_note),
+                    checked = pingOnOpen,
+                    onCheckedChange = { checked ->
+                        pingOnOpen = checked
+                        scope.launch { dataStoreManager.savePingOnOpen(checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.ping_on_startup_title),
+                    note = stringResource(R.string.ping_on_startup_note),
+                    checked = pingOnStartup,
+                    onCheckedChange = { checked ->
+                        pingOnStartup = checked
+                        scope.launch { dataStoreManager.savePingOnStartup(checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.ping_on_connect_title),
+                    note = stringResource(R.string.ping_on_connect_note),
+                    checked = pingOnConnect,
+                    onCheckedChange = { checked ->
+                        pingOnConnect = checked
+                        scope.launch { dataStoreManager.savePingOnConnect(checked) }
+                    }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.ping_on_update_title),
+                    note = stringResource(R.string.ping_on_update_note),
+                    checked = pingOnUpdate,
+                    onCheckedChange = { checked ->
+                        pingOnUpdate = checked
+                        scope.launch { dataStoreManager.savePingOnUpdate(checked) }
+                    }
+                )
+            }
+            }
+
+            Section("tunnel", R.string.section_tunnel) {
+            SettingsCard {
+                val perAppNote = when (perAppMode) {
+                    "on" -> stringResource(R.string.tunnel_per_app_on, perAppSelected)
+                    "bypass" -> stringResource(R.string.tunnel_per_app_bypass, perAppSelected)
+                    else -> stringResource(R.string.tunnel_per_app_off)
+                }
+                SettingsNavigateRow(
+                    title = stringResource(R.string.tunnel_routing),
+                    note = stringResource(R.string.tunnel_routing_note),
+                    onClick = { onOpenTunnel(TunnelScreen.ROUTING) }
+                )
+                Divider()
+                SettingsNavigateRow(
+                    title = stringResource(R.string.tunnel_per_app),
+                    note = perAppNote,
+                    onClick = { onOpenTunnel(TunnelScreen.PER_APP) }
+                )
+                Divider()
+                Box(modifier = Modifier.clickable { onOpenTunnel(TunnelScreen.MUX) }) {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.mux_title),
+                        note = stringResource(R.string.tunnel_mux_note, muxTcp, muxXudp, muxQuic),
+                        checked = muxEnable,
+                        onCheckedChange = { checked ->
+                            muxEnable = checked
+                            scope.launch {
+                                dataStoreManager.saveMux(checked)
+                                AppLog.i(TAG, "mux: $checked")
+                            }
+                        }
+                    )
+                }
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.tunnel_fragment),
+                    note = stringResource(R.string.tunnel_fragment_note),
+                    checked = fragment,
+                    onCheckedChange = { checked ->
+                        fragment = checked
+                        scope.launch { dataStoreManager.saveFragment(checked) }
+                    }
+                )
+                Divider()
+                SettingsNavigateRow(
+                    title = stringResource(R.string.tunnel_inbounds),
+                    note = stringResource(
+                        R.string.tunnel_inbounds_note,
+                        socksPort,
+                        if (httpOn) httpPort else stringResource(R.string.tunnel_http_off)
+                    ),
+                    onClick = { onOpenTunnel(TunnelScreen.INBOUNDS) }
+                )
+                Divider()
+                SettingsNavigateRow(
+                    title = stringResource(R.string.tunnel_vpn),
+                    note = stringResource(R.string.tunnel_vpn_note),
+                    onClick = { onOpenTunnel(TunnelScreen.VPN) }
+                )
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.tunnel_lan),
+                    note = stringResource(R.string.tunnel_lan_note),
+                    checked = lan,
+                    onCheckedChange = { checked ->
+                        lan = checked
+                        scope.launch { dataStoreManager.saveLan(checked) }
+                    }
+                )
+            }
+                val applicable = Managed.ORDER.filter { key ->
+                    key in Managed.APPLIED && providers.any { provider ->
+                        provider.param(key)?.let { paramIsBooleanLike(it) } == true
+                    }
+                }
+                val connKeys = applicable.filter {
+                    Managed.category(it) == Managed.Category.CONNECTION
+                }
+                if (connKeys.isNotEmpty()) {
+                    SettingsSectionTitle(stringResource(categoryTitle(Managed.Category.CONNECTION)))
+                    val keys = connKeys
+                    SettingsCard {
+                        keys.forEachIndexed { index, key ->
+                            val titleRes = Managed.labelRes(key) ?: return@forEachIndexed
+                            val enabled = providers.any { it.isParamEnabled(key) }
+                            if (index > 0) Divider()
+                            SettingsSwitchRow(
+                                title = stringResource(titleRes),
+                                checked = enabled,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        val affected = dataStoreManager.loadProviders()
+                                            .filter { key in it.params }
+                                        affected.forEach { provider ->
+                                            if (checked) {
+                                                dataStoreManager.enableParam(provider.id, key)
+                                            } else {
+                                                dataStoreManager.disableParam(provider.id, key)
+                                            }
+                                        }
+                                        AppLog.i(
+                                            TAG,
+                                            "Параметр $key ${if (checked) "включён" else "выключен"} " +
+                                                "у ${affected.size} провайдер(ов)"
+                                        )
+                                        reloadProviders()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Section("assistant", R.string.section_assistant) {
+            SettingsCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { navController.navigate("assistant") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.assistant_open))
+                    }
+                    Text(
+                        text = stringResource(R.string.assistant_open_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            }
+
+
+            Section("about", R.string.section_about) {
+            SettingsCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            aboutClicks++
+                            if (aboutClicks >= DEV_TAPS_REQUIRED) {
+                                aboutClicks = 0
+                                devCode = ""
+                                showDevDialog = true
+                            }
+                        }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = stringResource(R.string.app_version, versionName),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = stringResource(R.string.xray_version_arg, xrayVersion),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "HWID: ${hwid ?: "…"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = stringResource(R.string.about_device, android.os.Build.MODEL.orEmpty()),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.about_android,
+                                android.os.Build.VERSION.RELEASE.orEmpty(),
+                                android.os.Build.VERSION.SDK_INT
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (devMode && devMenuEnabled) {
+                    Divider()
+                    SettingsNavigateRow(
+                        title = stringResource(R.string.dev_section_title),
+                        onClick = { navController.navigate("dev") }
+                    )
+                }
+            }
+
+            SettingsSectionTitle(stringResource(R.string.section_reset))
+            SettingsCard {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    var confirmMode by remember { mutableStateOf<String?>(null) }
+                    var resetting by remember { mutableStateOf(false) }
+
+                    fun runReset(keepSubscriptions: Boolean) {
+                        if (resetting) return
+                        resetting = true
+                        scope.launch {
+                            runCatching {
+                                dataStoreManager.factoryReset(keepSubscriptions)
+                                context.stopService(Intent(context, ProxyService::class.java))
+                            }.onFailure {
+                                AppLog.e("SettingsScreen", "сброс не удался", it)
+                            }
+                            restartApp(context)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { confirmMode = "settings" },
+                        enabled = !resetting,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.reset_settings))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.reset_settings_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(
+                        onClick = { confirmMode = "all" },
+                        enabled = !resetting,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text(stringResource(R.string.reset_all))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.reset_all_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (confirmMode != null) {
+                        val keepSubs = confirmMode == "settings"
+                        AlertDialog(
+                            onDismissRequest = { confirmMode = null },
+                            title = {
+                                Text(
+                                    stringResource(
+                                        if (keepSubs) R.string.reset_settings_confirm else R.string.reset_all_confirm
+                                    )
+                                )
+                            },
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (keepSubs) R.string.reset_settings_confirm_note else R.string.reset_all_confirm_note
+                                    )
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    confirmMode = null
+                                    runReset(keepSubs)
+                                }) {
+                                    Text(
+                                        stringResource(
+                                            if (keepSubs) R.string.reset_confirm_ok else R.string.reset_confirm_all_ok
+                                        )
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmMode = null }) {
+                                    Text(stringResource(R.string.reset_cancel))
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+            SettingsSectionTitle(stringResource(R.string.section_logs))
+        SettingsCard {
+            Column(modifier = Modifier.padding(16.dp)) {
+                OutlinedButton(
+                    onClick = { navController.navigate("logs") },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.logs_open_live))
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.logs_path_label),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = logPath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { shareLog() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.logs_share))
+                    }
+                    OutlinedButton(
+                        onClick = { clearLog() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.logs_clear))
+                    }
+                }
+            }
+        }
+            }
+
+            // Параметры приложения из подписки: только управляемые булевы ключи.
+            val transmittedParams = Managed.ORDER.filter { key ->
+                key in Managed.APPLIED && providers.any { provider ->
+                    provider.param(key)?.let { paramIsBooleanLike(it) } == true
+                }
+            }
+            if (transmittedParams.isNotEmpty()) {
+            }
+        }
+    }
+    }
+
+    if (showThemeDialog) {
+        ThemePickerDialog(
+            themes = ThemeManager.getAllThemes(),
+            currentThemeName = themeName,
+            onSelect = { name ->
+                onThemeSelected(name)
+                showThemeDialog = false
+            },
+            onDismiss = { showThemeDialog = false }
+        )
+    }
+
+    if (showDevDialog) {
+        AlertDialog(
+            onDismissRequest = { showDevDialog = false },
+            title = { Text(stringResource(R.string.dev_activation_title)) },
+            text = {
+                OutlinedTextField(
+                    value = devCode,
+                    onValueChange = { devCode = it.filter(Char::isDigit) },
+                    label = { Text(stringResource(R.string.dev_activation_hint)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (devCode == DEV_CODE) {
+                        devMode = true
+                        showDevDialog = false
+                        devCode = ""
+                        scope.launch {
+                            dataStoreManager.saveDevMode(true)
+                            dataStoreManager.saveDevMenuEnabled(true)
+                            AppLog.i(TAG, "режим разработчика включён")
+                        }
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.dev_activated),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        AppLog.w(TAG, "неверный код разработчика")
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.dev_wrong_code),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDevDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
+/** Заголовок категории параметров подписки. */
+@StringRes
+private fun categoryTitle(category: String): Int = when (category) {
+    Managed.Category.CONNECTION -> R.string.params_cat_connection
+    Managed.Category.PING -> R.string.params_cat_ping
+    Managed.Category.INTERFACE -> R.string.params_cat_interface
+    Managed.Category.SUBSCRIPTIONS -> R.string.params_cat_subscriptions
+    else -> R.string.params_cat_other
+}
+
+/** Тумблер показываем только для булевых значений (1/0/true/false/on/off). */
+private fun paramIsBooleanLike(raw: String): Boolean =
+    raw.lowercase() in setOf("0", "1", "true", "false", "on", "off", "yes", "no")
+
+/** Строка-переход на вложенный экран; справа шеврон. */
+@Composable
+private fun SettingsNavigateRow(
+    title: String,
+    note: String? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge
+            )
+            if (note != null) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Text(
+            text = "›",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** Базовая карточка раздела в общем стиле настроек. */
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.medium
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            // Непрозрачная подложка: без неё при перерисовке (анимация секций, смена темы)
+            // сквозь полупрозрачный градиент просвечивают старые строки.
+            .background(color = scheme.surface, shape = shape)
+            .background(
+                brush = Brush.linearGradient(
+                    listOf(scheme.surface.copy(alpha = 0.92f), scheme.primary.copy(alpha = 0.12f))
+                ),
+                shape = shape
+            ),
+        shape = shape,
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+    ) {
+        Column(content = content)
+    }
+}
+
+/** Строка с переключателем; без note — только заголовок и Switch. */
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    note: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge
+            )
+            if (note != null) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(start = 4.dp, top = 8.dp)
+    )
+}
+
+@Composable
+private fun ThemePickerDialog(
+    themes: List<XrayTheme>,
+    currentThemeName: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.theme_selection)) },
+        text = {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(themes, key = { it.name }) { theme ->
+                    ThemeCard(
+                        theme = theme,
+                        selected = theme.name == currentThemeName,
+                        onClick = { onSelect(theme.name) }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+/** Превью темы: кружок основного цвета и название на фоне контейнера темы. */
+@Composable
+private fun ThemeCard(theme: XrayTheme, selected: Boolean, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = theme.primaryContainer),
+        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(theme.primary)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = ThemeManager.displayNameRes(theme.name)
+                    ?.let { stringResource(it) } ?: theme.name,
+                style = MaterialTheme.typography.bodyMedium,
+                color = theme.onPrimaryContainer,
+                maxLines = 2
+            )
+        }
+    }
+}
+
+/** Короткое описание текущего фона для строки настроек. */
+@Composable
+private fun backgroundLabel(background: BackgroundStyle): String = when (background) {
+    is BackgroundStyle.Custom -> stringResource(R.string.background_mode_custom)
+    BackgroundStyle.Accent -> stringResource(R.string.background_mode_accent)
+    BackgroundStyle.Default -> stringResource(R.string.background_mode_default)
+}
+
+
+
+
+/** Перезапуск процесса, чтобы сброшенные настройки применились с чистого листа. */
+private fun restartApp(context: android.content.Context) {
+    val intent = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+    intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
+    android.os.Process.killProcess(android.os.Process.myPid())
+}
