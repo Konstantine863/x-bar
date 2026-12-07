@@ -37,8 +37,8 @@ object UpdateManager {
     private const val TAG = "Update"
     private const val OWNER = "Konstantine863"
     private const val REPO = "x-bar"
-    private const val APP_VERSION = "1.0.2"
-    private const val APP_VERSION_CODE = 10_002
+    private const val APP_VERSION = "1.0.3"
+    private const val APP_VERSION_CODE = 10_003
     private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private const val PREFS = "update_prefs"
     private const val KEY_LAST_CHECK = "last_check"
