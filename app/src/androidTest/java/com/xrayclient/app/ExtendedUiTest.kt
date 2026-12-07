@@ -154,6 +154,9 @@ class ExtendedUiTest {
                     "Раздел «$header» не раскрылся: не появился «$content»",
                     ensureVisibleText(content),
                 )
+                // Сворачиваем обратно: иначе список удлиняется и следующие заголовки уезжают.
+                ensureVisibleText(header)?.click()
+                device.waitForIdle(300)
             }
         }
     }
@@ -325,6 +328,7 @@ class ExtendedUiTest {
      */
     private fun ensureVisibleText(text: String, timeoutMs: Long = 10_000): UiObject2? {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var rewound = false
         while (SystemClock.uptimeMillis() < deadline) {
             val obj = device.findObject(By.text(text))
             val center = obj?.takeIf { isOnScreen(it) }
@@ -335,6 +339,10 @@ class ExtendedUiTest {
                     center.y > safeBottom() -> swipeUp()
                     else -> return obj
                 }
+            } else if (!rewound) {
+                // Список мог быть уже прокручен за нужную строку — возвращаемся к началу.
+                repeat(6) { swipeDown() }
+                rewound = true
             } else {
                 swipeUp()
             }
