@@ -170,9 +170,12 @@ class ExtendedUiTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitAppWindow()
             openSettings()
-            // Тумблеры живут в категории «Поведение» — раскрываем её, иначе строк в дереве нет.
-            ensureVisibleText("Поведение")?.click()
-            device.waitForIdle(300)
+            // Тумблеры живут в категории «Поведение». Она может быть уже раскрыта после
+            // предыдущего теста, поэтому кликаем только если строк ещё нет.
+            if (!device.hasObject(By.text("Автозапуск"))) {
+                ensureVisibleText("Поведение")
+                tapText("Поведение")
+            }
             awaitObject(By.text("Автозапуск"), "Категория «Поведение» не раскрылась")
 
             labels.forEach { label ->
