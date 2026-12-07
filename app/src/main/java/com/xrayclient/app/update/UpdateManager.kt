@@ -1,4 +1,4 @@
-package com.xrayclient.app.update
+﻿package com.xrayclient.app.update
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -21,19 +21,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Обновления из GitHub Releases.
+ * РћР±РЅРѕРІР»РµРЅРёСЏ РёР· GitHub Releases.
  *
- * Раз в [CHECK_INTERVAL_MS] запрашивает последний релиз, сравнивает versionCode
- * с текущей сборкой, скачивает APK (в кэше держим только актуальный файл)
- * и показывает уведомление с кнопками «Установить сейчас» / «Позже».
+ * Р Р°Р· РІ [CHECK_INTERVAL_MS] Р·Р°РїСЂР°С€РёРІР°РµС‚ РїРѕСЃР»РµРґРЅРёР№ СЂРµР»РёР·, СЃСЂР°РІРЅРёРІР°РµС‚ versionCode
+ * СЃ С‚РµРєСѓС‰РµР№ СЃР±РѕСЂРєРѕР№, СЃРєР°С‡РёРІР°РµС‚ APK (РІ РєСЌС€Рµ РґРµСЂР¶РёРј С‚РѕР»СЊРєРѕ Р°РєС‚СѓР°Р»СЊРЅС‹Р№ С„Р°Р№Р»)
+ * Рё РїРѕРєР°Р·С‹РІР°РµС‚ СѓРІРµРґРѕРјР»РµРЅРёРµ СЃ РєРЅРѕРїРєР°РјРё В«РЈСЃС‚Р°РЅРѕРІРёС‚СЊ СЃРµР№С‡Р°СЃВ» / В«РџРѕР·Р¶РµВ».
  */
 object UpdateManager {
 
     private const val TAG = "Update"
     private const val OWNER = "Konstantine863"
     private const val REPO = "xray-client"
-    private const val APP_VERSION = "1.0.2"
-    private const val APP_VERSION_CODE = 10_002
+    private const val APP_VERSION = "1.0.3"
+    private const val APP_VERSION_CODE = 10_003
     private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private const val PREFS = "update_prefs"
     private const val KEY_LAST_CHECK = "last_check"
@@ -50,31 +50,31 @@ object UpdateManager {
         val apkUrl: String,
     )
 
-    /** Запускается при старте приложения: не чаще раза в 6 часов. */
+    /** Р—Р°РїСѓСЃРєР°РµС‚СЃСЏ РїСЂРё СЃС‚Р°СЂС‚Рµ РїСЂРёР»РѕР¶РµРЅРёСЏ: РЅРµ С‡Р°С‰Рµ СЂР°Р·Р° РІ 6 С‡Р°СЃРѕРІ. */
     fun checkOnStart(context: Context) {
         if (OWNER.isBlank()) {
-            AppLog.d(TAG, "обновления: репозиторий не настроен, проверка пропущена")
+            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: СЂРµРїРѕР·РёС‚РѕСЂРёР№ РЅРµ РЅР°СЃС‚СЂРѕРµРЅ, РїСЂРѕРІРµСЂРєР° РїСЂРѕРїСѓС‰РµРЅР°")
             return
         }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val last = prefs.getLong(KEY_LAST_CHECK, 0L)
         if (System.currentTimeMillis() - last < CHECK_INTERVAL_MS) {
-            AppLog.d(TAG, "обновления: недавно проверяли, пропускаем")
+            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РЅРµРґР°РІРЅРѕ РїСЂРѕРІРµСЂСЏР»Рё, РїСЂРѕРїСѓСЃРєР°РµРј")
             return
         }
         prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
 
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { checkAndNotify(context) }
-                .onFailure { AppLog.e(TAG, "обновления: ошибка проверки", it) }
+                .onFailure { AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РѕС€РёР±РєР° РїСЂРѕРІРµСЂРєРё", it) }
         }
     }
 
     suspend fun checkAndNotify(context: Context) {
         val release = fetchLatest() ?: return
-        AppLog.d(TAG, "обновления: последняя версия ${release.tag} (код ${release.versionCode})")
+        AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РїРѕСЃР»РµРґРЅСЏСЏ РІРµСЂСЃРёСЏ ${release.tag} (РєРѕРґ ${release.versionCode})")
         if (release.versionCode <= APP_VERSION_CODE) {
-            AppLog.d(TAG, "обновления: установлена актуальная версия")
+            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: СѓСЃС‚Р°РЅРѕРІР»РµРЅР° Р°РєС‚СѓР°Р»СЊРЅР°СЏ РІРµСЂСЃРёСЏ")
             clearDownloads(context)
             return
         }
@@ -82,12 +82,12 @@ object UpdateManager {
         notifyAvailable(context, release, file)
     }
 
-    /** Установка APK по пути из уведомления. */
+    /** РЈСЃС‚Р°РЅРѕРІРєР° APK РїРѕ РїСѓС‚Рё РёР· СѓРІРµРґРѕРјР»РµРЅРёСЏ. */
     fun installFromPath(context: Context, path: String?) {
         if (path.isNullOrBlank()) return
         val apk = File(path)
         if (!apk.exists()) {
-            AppLog.e(TAG, "установка: файл не найден $path")
+            AppLog.e(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: С„Р°Р№Р» РЅРµ РЅР°Р№РґРµРЅ $path")
             return
         }
         runCatching {
@@ -97,12 +97,12 @@ object UpdateManager {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            AppLog.d(TAG, "установка: запускаю установщик для $path")
+            AppLog.d(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: Р·Р°РїСѓСЃРєР°СЋ СѓСЃС‚Р°РЅРѕРІС‰РёРє РґР»СЏ $path")
             context.startActivity(intent)
-        }.onFailure { AppLog.e(TAG, "установка: не удалось открыть APK", it) }
+        }.onFailure { AppLog.e(TAG, "СѓСЃС‚Р°РЅРѕРІРєР°: РЅРµ СѓРґР°Р»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ APK", it) }
     }
 
-    /** Старые скачанные версии не храним: каталог обновлений всегда содержит один файл. */
+    /** РЎС‚Р°СЂС‹Рµ СЃРєР°С‡Р°РЅРЅС‹Рµ РІРµСЂСЃРёРё РЅРµ С…СЂР°РЅРёРј: РєР°С‚Р°Р»РѕРі РѕР±РЅРѕРІР»РµРЅРёР№ РІСЃРµРіРґР° СЃРѕРґРµСЂР¶РёС‚ РѕРґРёРЅ С„Р°Р№Р». */
     fun clearDownloads(context: Context) {
         val dir = File(context.cacheDir, UPDATE_DIR)
         dir.listFiles()?.forEach { if (it.name != APK_NAME) it.deleteRecursively() }
@@ -125,7 +125,7 @@ object UpdateManager {
             }
         }
         if (apkUrl == null) {
-            AppLog.e(TAG, "обновления: в релизе $tag нет APK")
+            AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РІ СЂРµР»РёР·Рµ $tag РЅРµС‚ APK")
             return@withContext null
         }
         Release(tag = tag, versionCode = versionCodeOf(tag), apkUrl = apkUrl)
@@ -151,12 +151,12 @@ object UpdateManager {
             } finally {
                 conn.disconnect()
             }
-            if (!tmp.renameTo(target)) throw IOException("не удалось переименовать файл")
-            AppLog.d(TAG, "обновления: скачан ${release.tag}, ${target.length()} байт")
+            if (!tmp.renameTo(target)) throw IOException("РЅРµ СѓРґР°Р»РѕСЃСЊ РїРµСЂРµРёРјРµРЅРѕРІР°С‚СЊ С„Р°Р№Р»")
+            AppLog.d(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: СЃРєР°С‡Р°РЅ ${release.tag}, ${target.length()} Р±Р°Р№С‚")
             target
         }.onFailure {
             tmp.delete()
-            AppLog.e(TAG, "обновления: не удалось скачать APK", it)
+            AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: РЅРµ СѓРґР°Р»РѕСЃСЊ СЃРєР°С‡Р°С‚СЊ APK", it)
         }.getOrNull()
     }
 
@@ -166,9 +166,9 @@ object UpdateManager {
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    "Обновления приложения",
+                    "РћР±РЅРѕРІР»РµРЅРёСЏ РїСЂРёР»РѕР¶РµРЅРёСЏ",
                     NotificationManager.IMPORTANCE_HIGH,
-                ).apply { description = "Новые версии XRAY client" }
+                ).apply { description = "РќРѕРІС‹Рµ РІРµСЂСЃРёРё XRAY client" }
             )
         }
         val installIntent = Intent(context, MainActivity::class.java).apply {
@@ -218,13 +218,13 @@ object UpdateManager {
                 setRequestProperty("User-Agent", "XRAY-client/$APP_VERSION")
             }
             if (conn.responseCode !in 200..299) {
-                AppLog.e(TAG, "обновления: GitHub вернул HTTP ${conn.responseCode}")
+                AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: GitHub РІРµСЂРЅСѓР» HTTP ${conn.responseCode}")
                 null
             } else {
                 conn.inputStream.bufferedReader().use { it.readText() }
             }
         } catch (e: Exception) {
-            AppLog.e(TAG, "обновления: запрос к GitHub не удался", e)
+            AppLog.e(TAG, "РѕР±РЅРѕРІР»РµРЅРёСЏ: Р·Р°РїСЂРѕСЃ Рє GitHub РЅРµ СѓРґР°Р»СЃСЏ", e)
             null
         } finally {
             conn?.disconnect()
