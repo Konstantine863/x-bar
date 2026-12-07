@@ -5,7 +5,7 @@ Android VPN client built around [Xray-core](https://github.com/XTLS/Xray-core) â
 ![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white)
 ![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4)
-![Version](https://img.shields.io/badge/version-1.0.6-A78BFA)
+![Version](https://img.shields.io/badge/version-1.0.1-A78BFA)
 
 X-BAR connects to a provider panel (Marzban / Remnawave-style subscription URLs), shows the node groups the panel exposes, and runs the selected outbound through Xray-core with `VpnService` + a SOCKS inbound. Traffic limits, provider ordering, group pinning and the JSON view of the generated config all live in one dark-purple UI. No account database, no telemetry, no analytics SDKs.
 
@@ -105,7 +105,7 @@ The repository ships the prebuilt native pieces the app links against, so no ext
 ## Install
 
 1. Open the [Releases](https://github.com/Konstantine863/x-bar/releases/latest) page.
-2. Download the latest `X-BAR-*.apk` (`1.0.6` at the time of writing).
+2. Download the latest `X-BAR-*.apk` (`1.0.1` at the time of writing).
 3. Allow installation from unknown sources for your browser/file manager when prompted.
 4. Launch the app and confirm the Android VPN permission request.
 
@@ -156,13 +156,13 @@ app/src/main/java/com/xrayclient/app/
 
 | Version | Asset | Notes |
 |---|---|---|
+| [v1.0.1](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.1) | [`X-BAR-1.0.1.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.1/X-BAR-1.0.1.apk) | Current build for update testing: launcher icon is exactly `icon x-bar.png` (all mipmap densities rebuilt, no extra masks), Quick Settings tile icon is white **X-BAR** on transparent. Same package/signature as the previous test builds, so it updates a `com.xrayclient.app` 1.0.0 install in place. |
 | [v1.0.6](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.6) | [`X-BAR-1.0.6.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.6/X-BAR-1.0.6.apk) | X-BAR branding in the About and VPN-notification strings, log share subject; new launcher icon (adaptive, round) and monochrome Quick Settings tile icon generated from the shipped artwork. |
 | [v1.0.5](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.5) | [`X-BAR-1.0.5.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.5/X-BAR-1.0.5.apk) | App renamed to **X-BAR** (repo renamed too); subscription User-Agent is now `xray`, so panels that whitelist known clients by UA serve the base64 profile; update check points to the renamed repository. |
 | [v1.0.4](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.4) | [`XRAY-client-1.0.4.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.4/XRAY-client-1.0.4.apk) | Working self-update: install button starts the system installer (`EXTRA_INSTALL_PATH` + FileProvider), old APKs are cleaned up, check on app start every 6 hours; compact VPN notification with a BigText summary; refreshed README screenshots. |
 | [v1.0.3](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.3) | [`XRAY-client-1.0.3.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.3/XRAY-client-1.0.3.apk) | Fallback subscription channels (`Fallback-Url`, `Fallback-Url_2`/`_3`, â€¦) are read from the subscription and stored in the provider; manual fallback field removed; remaining legacy brand references cleaned up. |
 | [v1.0.2](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.2) | [`XRAY-client-1.0.2.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.2/XRAY-client-1.0.2.apk) | Bumped `versionName`/`versionCode`/`APP_VERSION_CODE` to `1.0.2` / `2` / `10002`, fixing the self-update loop of `1.0.1`. Normal in-place update over `1.0.1`; still a separate app from `1.0.0`. |
-| [v1.0.1](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.1) | [`XRAY-client-1.0.1.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.1/XRAY-client-1.0.1.apk) | Package renamed to `com.xrayclient.app`; installs as a new application and cannot update `1.0.0` in place. |
-| [v1.0.0](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.0) | [`XRAY-client-1.0.0.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.0/XRAY-client-1.0.0.apk) | First public build: VLESS/VMess/Trojan/Shadowsocks subscriptions, providers, tunnel settings, Quick Settings tile and widget. |
+| [v1.0.0](https://github.com/Konstantine863/x-bar/releases/tag/v1.0.0) | [`XRAY-client-1.0.0.apk`](https://github.com/Konstantine863/x-bar/releases/download/v1.0.0/XRAY-client-1.0.0.apk) | First public build: VLESS/VMess/Trojan/Shadowsocks subscriptions, providers, tunnel settings, Quick Settings tile and widget. Package `com.happ.replika`; later builds use `com.xrayclient.app` and cannot update it in place. |
 
 Release APKs are attached to GitHub releases; the repository itself does not track binaries. Tags follow `vMAJOR.MINOR.PATCH`; the in-app updater turns the tag into a version code (`major * 10000 + minor * 100 + patch`).
 
