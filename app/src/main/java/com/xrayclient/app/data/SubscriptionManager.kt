@@ -832,7 +832,7 @@ class SubscriptionManager(context: Context? = null) {
     }
 
     /** Резервные адреса панели: `fallback-url` и `fallback-url_2.._9` (варианты с дефисом — на всякий случай). */
-    private fun collectFallbackUrls(read: (String) -> String?): List<String> {
+    internal fun collectFallbackUrls(read: (String) -> String?): List<String> {
         val result = LinkedHashSet<String>()
         read("fallback-url")?.takeIf { it.isNotBlank() }?.let { result += it.trim() }
         (2..9).forEach { index ->

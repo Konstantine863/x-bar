@@ -338,7 +338,7 @@ object UpdateManager {
         runCatching { manager.notify(NOTIFICATION_ID, builder.build()) }
     }
 
-    private fun versionCodeOf(tag: String): Int {
+    internal fun versionCodeOf(tag: String): Int {
         val parts = tag.trim().removePrefix("v").split('.', '-', '+')
         val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
         val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
