@@ -714,7 +714,7 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         val representatives = nodes.groupBy { it.group }.toList()
         // ping-type из подписки (proxy-head/proxy-get/tcp/icmp/tunnel) переопределяет выбор в настройках
         val method = normalizePingMethod(provider.param(Managed.PING_TYPE)) ?: userPingMethod
-        val timeoutSeconds = userPingTimeout.toIntOrNull()?.coerceIn(5, 15) ?: 13
+        val timeoutSeconds = userPingTimeout.toIntOrNull()?.coerceIn(5, 15) ?: 5
         val timeoutMs = timeoutSeconds * 1000
         val testUrl = userPingUrl.ifBlank { null }
         // Double — два замера и минимум; KeepAlive — один.
