@@ -70,7 +70,7 @@ The repository ships the prebuilt native pieces the app links against, so no ext
 
 Release assets are debug-signed builds produced by `:app:assembleDebug`; the app checks for newer releases against this repository (see [Update check](#update-check)).
 
-`1.0.0` used the application id `com.happ.replika`; since `1.0.1` the id is `com.xrayclient.app`. Android treats them as two different applications, so `1.0.1` installs alongside `1.0.0` instead of upgrading it — uninstall the old build once you no longer need it.
+`1.0.0` shipped with a different application id (legacy, from the original prototype); since `1.0.1` the id is `com.xrayclient.app`. Android treats them as two different applications, so `1.0.1` installs alongside `1.0.0` instead of upgrading it — uninstall the old build once you no longer need it.
 
 ## Screenshots
 

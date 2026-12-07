@@ -18,5 +18,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HappReplika"
+rootProject.name = "XRAY-client"
 include(":app")
