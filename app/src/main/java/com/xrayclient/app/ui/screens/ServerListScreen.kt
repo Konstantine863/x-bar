@@ -472,7 +472,8 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                 AppLog.w(TAG, "[UI] подписка не разобрана: узлов 0, skipped=${subscriptionManager.skippedCount}")
                 null
             } else {
-                val provider = meta.toProvider(url, previous).copy(backupUrls = backupUrls)
+                val provider = meta.toProvider(url, previous)
+                    .copy(backupUrls = (meta.backupUrls + backupUrls).distinct())
                 val savedId = dataStoreManager.upsertProvider(provider)
                 dataStoreManager.replaceProviderServers(
                     savedId,
@@ -2032,7 +2033,6 @@ private fun ProviderUrlDialog(
     onPickFile: (() -> Unit)? = null
 ) {
     var url by remember { mutableStateOf(initialUrl) }
-    var backup by remember { mutableStateOf(initialBackup.joinToString("\n")) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2051,17 +2051,6 @@ private fun ProviderUrlDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = backup,
-                    onValueChange = { backup = it },
-                    label = { Text(stringResource(R.string.backup_urls_hint)) },
-                    placeholder = { Text(stringResource(R.string.backup_urls_placeholder)) },
-                    minLines = 2,
-                    maxLines = 4,
-                    enabled = !loading,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth()
-                )
                 if (onScanQr != null && onPickFile != null) {
                     Spacer(Modifier.height(12.dp))
                     Row(
@@ -2103,11 +2092,7 @@ private fun ProviderUrlDialog(
                 onClick = {
                     onConfirm(
                         url.trim(),
-                        backup.lineSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() && it != url.trim() }
-                            .distinct()
-                            .toList()
+                        initialBackup.filter { it.isNotBlank() && it != url.trim() }.distinct()
                     )
                 },
                 enabled = !loading && url.isNotBlank()
