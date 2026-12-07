@@ -235,42 +235,7 @@ jobs:
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -camera-back none -camera-front none
           script: |
-            set -euo pipefail
-            adb uninstall com.xrayclient.app || true
-
-            echo "== Установка предыдущей версии ($prev_tag) =="
-            adb install -r ci-artifacts/previous-signed.apk
-            prev_version=$(adb shell dumpsys package com.xrayclient.app \
-              | sed -n 's/.*versionName=\([^ ]*\).*/\1/p' | head -n1 | tr -d '\r')
-            echo "Установлена предыдущая versionName=$prev_version"
-            test -n "$prev_version"
-
-            echo "== Установка текущей сборки поверх (upgrade) =="
-            adb install -r -d ci-artifacts/current-signed.apk
-            installed_version=$(adb shell dumpsys package com.xrayclient.app \
-              | sed -n 's/.*versionName=\([^ ]*\).*/\1/p' | head -n1 | tr -d '\r')
-            echo "После обновления versionName=$installed_version (ожидалось $expected_version)"
-            test "$installed_version" = "$expected_version"
-            test "$installed_version" != "$prev_version"
-
-            echo "== Запуск приложения =="
-            adb logcat -c
-            adb shell am start -W -n com.xrayclient.app/.MainActivity | tee start.txt
-            grep -q "Status: ok" start.txt
-            adb shell pidof com.xrayclient.app
-
-            # Дать приложению время упасть (если суждено) до чтения crash-буфера.
-            sleep 5
-            echo "== Проверка крашей/ANR =="
-            adb logcat -d -b crash | tee crash.txt
-            if grep -qE "FATAL EXCEPTION|ANR in com.xrayclient.app|Process: com.xrayclient.app" crash.txt; then
-              echo "::error::Найдены краш/ANR после обновления"
-              exit 1
-            fi
-            if adb logcat -d | grep -q "ANR in com.xrayclient.app"; then
-              echo "::error::ANR в логах после обновления"
-              exit 1
-            fi
+            bash ci/upgrade.sh
 
       - name: Upload upgrade diagnostics (on failure)
         if: failure()
