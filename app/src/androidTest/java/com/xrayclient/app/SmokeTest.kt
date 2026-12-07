@@ -12,10 +12,12 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.xrayclient.app.update.UpdateManager
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TestRule
@@ -45,31 +47,58 @@ class SmokeTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device: UiDevice = UiDevice.getInstance(instrumentation)
     private val context = instrumentation.targetContext
+    private var savedAutoCheck = true
+    private var savedPrefetch = true
 
-    @Test
-    fun appLaunchesWithoutCrash() {
+    @Before
+    fun prepareDevice() {
+        // Эмулятор на CI стартует разблокированным, но экран/локскрин могут
+        // остаться в покое — тогда окно приложения есть, а accessibility-дерево
+        // пустое, и UIAutomator не видит ни одной ноды.
+        runCatching { device.wakeUp() }
+        runCatching { device.executeShellCommand("wm dismiss-keyguard") }
+        runCatching { device.executeShellCommand("settings put system screen_off_timeout 600000") }
+        device.waitForIdle()
+
+        savedAutoCheck = UpdateManager.isAutoCheckEnabled(context)
+        savedPrefetch = UpdateManager.isPrefetchEnabled(context)
         // Автопроверка обновлений на старте не должна тянуть 100 МБ в тестах.
         UpdateManager.setAutoCheckEnabled(context, false)
         UpdateManager.setPrefetchEnabled(context, false)
+    }
 
+    @After
+    fun restoreSettings() {
+        UpdateManager.setAutoCheckEnabled(context, savedAutoCheck)
+        UpdateManager.setPrefetchEnabled(context, savedPrefetch)
+    }
+
+    @Test
+    fun appLaunchesWithoutCrash() {
         ActivityScenario.launch(MainActivity::class.java).use {
+            assertTrue(
+                "Окно приложения не появилось в UIAutomator за 30 с",
+                device.wait(Until.hasObject(By.pkg(context.packageName)), 30_000),
+            )
             val empty = device.wait(
                 Until.findObject(By.textContains("Нет провайдеров")), 20_000
             )
             val connected = device.findObject(By.text("Подключиться"))
+            val gear = device.findObject(By.desc("Настройки"))
             assertTrue(
                 "Главный экран не появился (нет ни empty-state, ни кнопки «Подключиться»)",
-                empty != null || connected != null,
+                empty != null || connected != null || gear != null,
             )
         }
     }
 
     @Test
     fun updateCheckFromSettingsDoesNotFail() {
-        UpdateManager.setAutoCheckEnabled(context, false)
-        UpdateManager.setPrefetchEnabled(context, false)
-
         ActivityScenario.launch(MainActivity::class.java).use {
+            assertTrue(
+                "Главный экран не появился в UIAutomator за 30 с",
+                device.wait(Until.hasObject(By.pkg(context.packageName)), 30_000),
+            )
             val gear = device.wait(Until.findObject(By.desc("Настройки")), 20_000)
             assertNotNull("Кнопка «Настройки» (шестерня) не найдена", gear)
             gear!!.click()
