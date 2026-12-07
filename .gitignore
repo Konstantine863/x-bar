@@ -60,3 +60,4 @@ Thumbs.db
 *.before_*
 *.orig
 *.rej
+.gh_token

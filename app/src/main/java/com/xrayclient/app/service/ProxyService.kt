@@ -167,23 +167,13 @@ class ProxyService : VpnService() {
                 updateNotification(getString(R.string.notif_no_saved_server))
                 return@launch
             }
-            val groupKey = parseGroupKey(saved)
+            val groupKey = groupKeyOf(saved)
             AppLog.i(
                 TAG,
                 "$logPrefix: старт сессии serverId=$saved, providerId=${groupKey?.first}, group=${groupKey?.second}"
             )
             startSession(saved, groupKey?.first, groupKey?.second)
         }
-    }
-
-    /** "group:<providerId>|<group>" -> providerId/group; null для обычного узла. */
-    private fun parseGroupKey(serverId: String): Pair<String, String>? {
-        if (!serverId.startsWith("group:")) return null
-        val rest = serverId.removePrefix("group:")
-        val providerId = rest.substringBefore('|', "")
-        val group = rest.substringAfter('|', "")
-        if (providerId.isBlank() || group.isBlank()) return null
-        return providerId to group
     }
 
     /** Пинг текущего сервера через FastPing, fallback на TCP; результат — в тексте уведомления. */
@@ -204,7 +194,7 @@ class ProxyService : VpnService() {
             var port = 0
             try {
                 val ds = DataStoreManager(applicationContext)
-                val groupKey = parseGroupKey(serverId)
+                val groupKey = groupKeyOf(serverId)
                 if (groupKey != null) {
                     val (providerId, group) = groupKey
                     val provider = ds.loadProviders().firstOrNull { it.id == providerId }
@@ -556,9 +546,6 @@ class ProxyService : VpnService() {
     /** Один раз читает локальные настройки туннеля из DataStore. */
     private suspend fun loadSettings(): XraySettings {
         val ds = DataStoreManager(this)
-        val quic = ds.loadMuxQuic().trim().lowercase().let {
-            if (it == "accept") "allow" else it
-        }
         return XraySettings(
             socksPort = ds.loadSocksPort().toIntOrNull()?.coerceIn(1, 65535) ?: DEFAULT_SOCKS_PORT,
             httpInbound = ds.loadHttpInbound(),
@@ -573,7 +560,7 @@ class ProxyService : VpnService() {
             mux = ds.loadMux(),
             muxTcp = ds.loadMuxTcp().toIntOrNull() ?: DEFAULT_MUX_CONCURRENCY,
             muxXudp = ds.loadMuxXudp().toIntOrNull() ?: DEFAULT_MUX_CONCURRENCY,
-            muxQuic = if (quic in MUX_QUIC_VALUES) quic else "skip",
+            muxQuic = normalizeMuxQuic(ds.loadMuxQuic()),
             lan = ds.loadLan(),
             perAppMode = ds.loadPerAppMode(),
             perAppList = ds.loadPerAppList(),
@@ -771,9 +758,7 @@ class ProxyService : VpnService() {
 
     /** "10.0.0.0/8" -> IpPrefix; null, если строка некорректна. */
     private fun parseCidr(cidr: String): IpPrefix? {
-        val address = cidr.substringBefore('/').trim()
-        val length = cidr.substringAfter('/', "").trim().toIntOrNull() ?: return null
-        if (address.isEmpty() || length !in 0..32) return null
+        val (address, length) = parseCidrParts(cidr) ?: return null
         return try {
             IpPrefix(InetAddress.getByName(address), length)
         } catch (e: Exception) {
@@ -1207,6 +1192,30 @@ class ProxyService : VpnService() {
         private const val DEFAULT_DNS_PORT = 10853
         private const val DEFAULT_MUX_CONCURRENCY = 8
         private val MUX_QUIC_VALUES = setOf("reject", "allow", "skip")
+
+        /** "group:<providerId>|<group>" -> providerId/group; null для обычного узла. */
+        internal fun groupKeyOf(serverId: String): Pair<String, String>? {
+            if (!serverId.startsWith("group:")) return null
+            val rest = serverId.removePrefix("group:")
+            val providerId = rest.substringBefore('|', "")
+            val group = rest.substringAfter('|', "")
+            if (providerId.isBlank() || group.isBlank()) return null
+            return providerId to group
+        }
+
+        /** mux-quic из настроек/подписки: "accept" -> "allow", неизвестное -> "skip". */
+        internal fun normalizeMuxQuic(raw: String): String {
+            val normalized = raw.trim().lowercase().let { if (it == "accept") "allow" else it }
+            return if (normalized in MUX_QUIC_VALUES) normalized else "skip"
+        }
+
+        /** Строковая проверка CIDR; null, если адрес/длина некорректны. IpPrefix строит вызывающий. */
+        internal fun parseCidrParts(cidr: String): Pair<String, Int>? {
+            val address = cidr.substringBefore('/').trim()
+            val length = cidr.substringAfter('/', "").trim().toIntOrNull() ?: return null
+            if (address.isEmpty() || length !in 0..32) return null
+            return address to length
+        }
 
         /** Параметры Xray, которые на Android применить нельзя (пишем в лог при старте). */
         private val UNSUPPORTED_PARAMS = setOf(

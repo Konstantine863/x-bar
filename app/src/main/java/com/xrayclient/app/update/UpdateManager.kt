@@ -19,7 +19,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -73,7 +78,7 @@ object UpdateManager {
 
     private var lastRelease: Release? = null
 
-    private data class Release(
+    internal data class Release(
         val tag: String,
         val versionCode: Int,
         val apkUrl: String,
@@ -138,7 +143,7 @@ object UpdateManager {
         }
         lastRelease = release
         AppLog.d(TAG, "обновления: последняя версия ${release.tag} (код ${release.versionCode})")
-        if (release.versionCode <= APP_VERSION_CODE) {
+        if (!isNewer(release.tag)) {
             AppLog.d(TAG, "обновления: установлена актуальная версия")
             cleanup(context, null)
             _state.value = State(phase = Phase.UP_TO_DATE, version = APP_VERSION)
@@ -224,35 +229,51 @@ object UpdateManager {
         val dir = File(context.cacheDir, UPDATE_DIR)
         val keepName = keep?.name
         dir.listFiles()?.forEach { file ->
-            val removable = file.name.endsWith(".apk", true) || file.name.endsWith(".part", true)
-            if (removable && file.name != keepName) {
+            if (shouldDelete(file.name, keepName)) {
                 if (file.deleteRecursively()) AppLog.d(TAG, "обновления: удалён старый файл ${file.name}")
             }
         }
     }
 
+    /** Чистое правило очистки: удаляем только .apk/.part и никогда — актуальный файл. */
+    internal fun shouldDelete(name: String, keepName: String?): Boolean {
+        val removable = name.endsWith(".apk", true) || name.endsWith(".part", true)
+        return removable && name != keepName
+    }
+
     private suspend fun fetchLatest(): Release? = withContext(Dispatchers.IO) {
         val url = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
         val body = httpGet(url) ?: return@withContext null
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
-        val tag = json.optString("tag_name").removePrefix("v")
-        if (tag.isBlank()) return@withContext null
-        val assets = json.optJSONArray("assets") ?: return@withContext null
+        parseRelease(body)
+    }
+
+    /**
+     * Разбор ответа GitHub Releases. Чистая функция (без сети/Android).
+     * @return null — нет tag_name, нет assets или в релизе нет APK с непустым URL.
+     */
+    internal fun parseRelease(json: String): Release? {
+        val root = runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return null
+        val tag = root["tag_name"].contentOrNull().orEmpty().removePrefix("v")
+        if (tag.isBlank()) return null
+        val assets = root["assets"] as? JsonArray ?: return null
         var apkUrl: String? = null
-        for (i in 0 until assets.length()) {
-            val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name")
-            if (name.endsWith(".apk", ignoreCase = true)) {
-                apkUrl = asset.optString("browser_download_url").takeIf { it.isNotBlank() }
+        for (element in assets) {
+            val asset = element as? JsonObject ?: continue
+            if (asset["name"].contentOrNull().orEmpty().endsWith(".apk", ignoreCase = true)) {
+                apkUrl = asset["browser_download_url"].contentOrNull()?.takeIf { it.isNotBlank() }
                 break
             }
         }
         if (apkUrl == null) {
             AppLog.e(TAG, "обновления: в релизе $tag нет APK")
-            return@withContext null
+            return null
         }
-        Release(tag = tag, versionCode = versionCodeOf(tag), apkUrl = apkUrl)
+        return Release(tag = tag, versionCode = versionCodeOf(tag), apkUrl = apkUrl)
     }
+
+    /** Строковое значение JSON-примитива; null для отсутствующего ключа/объекта/JSON null. */
+    private fun JsonElement?.contentOrNull(): String? =
+        (this as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
 
     private suspend fun download(
         context: Context,
@@ -345,6 +366,10 @@ object UpdateManager {
         val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
         return major * 10_000 + minor * 100 + patch
     }
+
+    /** Строго новее установленной версии. */
+    internal fun isNewer(tag: String, currentCode: Int = APP_VERSION_CODE): Boolean =
+        versionCodeOf(tag) > currentCode
 
     private fun httpGet(url: String): String? {
         var conn: HttpURLConnection? = null
