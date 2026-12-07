@@ -186,3 +186,6 @@ No update traffic is sent when the app runs on a build whose update endpoint is 
 ## Disclaimer
 
 X-BAR is a client — it does not provide servers, subscriptions or access. Use it only with providers and networks you are allowed to use, and follow the laws of your jurisdiction.
+## Лицензия
+
+X-BAR распространяется под **GNU General Public License v3.0** — полный текст в [LICENSE](LICENSE). Сторонние компоненты (Xray-core, libv2ray, hev-socks5-tunnel, AndroidX/Compose, ML Kit) и их лицензии перечислены в [NOTICE](NOTICE).
