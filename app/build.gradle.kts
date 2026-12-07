@@ -41,6 +41,12 @@ android {
         buildConfig = true
     }
 
+    // JVM unit-тесты: android-заглушки (android.util.Log) не бросают "not mocked";
+    // поведение production-кода не меняется.
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     // llama.cpp РёСЃРїРѕР»РЅСЏРµС‚СЃСЏ РёР· nativeLibraryDir вЂ” Р±РёР±Р»РёРѕС‚РµРєРё РґРѕР»Р¶РЅС‹ Р»РµР¶Р°С‚СЊ РЅР° РґРёСЃРєРµ.
     packaging {
         jniLibs {
