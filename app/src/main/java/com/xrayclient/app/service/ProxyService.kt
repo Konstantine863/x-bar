@@ -1,0 +1,1216 @@
+package com.xrayclient.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.IpPrefix
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.os.SystemClock
+import android.system.OsConstants
+import androidx.core.app.NotificationCompat
+import com.xrayclient.app.MainActivity
+import com.xrayclient.app.R
+import com.xrayclient.app.core.ConnState
+import com.xrayclient.app.core.FastPing
+import com.xrayclient.app.core.GeoAssets
+import com.xrayclient.app.core.RuntimeStatus
+import com.xrayclient.app.core.XrayCore
+import com.xrayclient.app.core.XrayEngine
+import com.xrayclient.app.core.XraySettings
+import com.xrayclient.app.data.DataStoreManager
+import com.xrayclient.app.model.Managed
+import com.xrayclient.app.model.Provider
+import com.xrayclient.app.util.AppLog
+import com.xrayclient.app.util.NetPing
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+
+/**
+ * VPN-сервис: xray-core (SOCKS 127.0.0.1:10808) + hev-socks5-tunnel в один tun.
+ */
+class ProxyService : VpnService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val releaseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val session = Mutex()
+
+    /** Ядро пересоздаётся под socks-порт из настроек (порт нужен ещё до чтения настроек). */
+    @Volatile
+    private var engine = XrayEngine()
+
+    private var connectJob: Job? = null
+    private var statsJob: Job? = null
+    private var pingJob: Job? = null
+    private var lastNotificationText: String? = null
+    private var notifLines: DataStoreManager.NotificationLines? = null
+    @Volatile private var exitIp: String? = null
+    @Volatile private var exitIpAtMs: Long = 0L
+    @Volatile private var exitIpRefreshing: Boolean = false
+    /** SOCKS-порт текущей сессии — нужен для периодического обновления выходного IP. */
+    @Volatile private var currentSocksPort: Int = DEFAULT_SOCKS_PORT
+    /** Когда последний раз планировали обновление IP (монотонные мс). */
+    private var lastIpTickMs: Long = 0L
+    private var connectedAtMs: Long = 0L
+    private var speedUpBps: Double = 0.0
+    private var speedDownBps: Double = 0.0
+    private var lastTickMs: Long = 0L
+
+    /** До этого момента (elapsedRealtime) показывается результат пинга; тикер трафика текст не трогает. */
+    @Volatile
+    private var pingResultUntil = 0L
+
+    /** Watchdog: перезапуски подряд без трафика; исчерпание держится до смены состояния. */
+    private var watchdogRestarts = 0
+    private var watchdogExhausted = false
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+    private var tun: ParcelFileDescriptor? = null
+    private var tunnelStarted = false
+
+    @Volatile
+    private var generation = 0
+
+    override fun onCreate() {
+        super.onCreate()
+        AppLog.i(TAG, "[SERVICE] onCreate")
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AppLog.i(
+            TAG,
+            "[SERVICE] onStartCommand: action=${intent?.action}, startId=$startId, flags=$flags, " +
+                "extras=${intent?.extras?.keySet()}, serverId=${intent?.getStringExtra(EXTRA_SERVER_ID)}, " +
+                "state=${RuntimeStatus.state.value}, engine.isRunning=${engine.isRunning()}, generation=$generation"
+        )
+        return when (intent?.action) {
+            ACTION_START -> {
+                AppLog.d(TAG, "[CONNECT] ACTION_START получен")
+                // Явный старт пользователя/системы снимает блокировку watchdog.
+                watchdogRestarts = 0
+                watchdogExhausted = false
+                val serverId = intent.getStringExtra(EXTRA_SERVER_ID)
+                if (serverId.isNullOrBlank()) {
+                    AppLog.i(TAG, "[NOTIF] connect: serverId не передан, беру lastServerId")
+                    restartLastSession("[NOTIF] connect")
+                } else {
+                    startSession(
+                        serverId = serverId,
+                        providerId = intent.getStringExtra(EXTRA_PROVIDER_ID),
+                        group = intent.getStringExtra(EXTRA_GROUP)
+                    )
+                }
+                START_STICKY
+            }
+
+            ACTION_STOP -> {
+                AppLog.i(TAG, "[SERVICE] ACTION_STOP получен")
+                ensureForeground()
+                stopTunnel()
+                START_NOT_STICKY
+            }
+
+            ACTION_RECONNECT -> {
+                AppLog.i(TAG, "[NOTIF] reconnect: получен ACTION_RECONNECT")
+                watchdogRestarts = 0
+                watchdogExhausted = false
+                restartLastSession("[NOTIF] reconnect")
+                START_STICKY
+            }
+
+            ACTION_PING -> {
+                AppLog.d(TAG, "[NOTIF] пинг: получен ACTION_PING")
+                pingCurrentServer()
+                START_STICKY
+            }
+
+            else -> {
+                AppLog.w(TAG, "[SERVICE] неизвестный/пустой action=${intent?.action}, останавливаю сервис")
+                ensureForeground()
+                stopSelf()
+                START_NOT_STICKY
+            }
+        }
+    }
+
+    /** Перезапуск последней сессии из DataStore: reconnect из уведомления и старт без serverId. */
+    private fun restartLastSession(logPrefix: String, preferredServerId: String? = null) {
+        scope.launch {
+            val saved = preferredServerId?.takeIf { it.isNotBlank() } ?: try {
+                DataStoreManager(applicationContext).loadLastServerId()
+            } catch (t: Throwable) {
+                AppLog.e(TAG, "$logPrefix: не удалось прочитать lastServerId", t)
+                null
+            }
+            if (saved.isNullOrBlank()) {
+                AppLog.w(TAG, "$logPrefix: нет сохранённого сервера")
+                updateNotification(getString(R.string.notif_no_saved_server))
+                return@launch
+            }
+            val groupKey = parseGroupKey(saved)
+            AppLog.i(
+                TAG,
+                "$logPrefix: старт сессии serverId=$saved, providerId=${groupKey?.first}, group=${groupKey?.second}"
+            )
+            startSession(saved, groupKey?.first, groupKey?.second)
+        }
+    }
+
+    /** "group:<providerId>|<group>" -> providerId/group; null для обычного узла. */
+    private fun parseGroupKey(serverId: String): Pair<String, String>? {
+        if (!serverId.startsWith("group:")) return null
+        val rest = serverId.removePrefix("group:")
+        val providerId = rest.substringBefore('|', "")
+        val group = rest.substringAfter('|', "")
+        if (providerId.isBlank() || group.isBlank()) return null
+        return providerId to group
+    }
+
+    /** Пинг текущего сервера через FastPing, fallback на TCP; результат — в тексте уведомления. */
+    private fun pingCurrentServer() {
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            val serverId = RuntimeStatus.serverId.value
+            if (serverId.isNullOrBlank()) {
+                AppLog.w(TAG, "[NOTIF] пинг: активный сервер неизвестен")
+                updateNotification(getString(R.string.notif_ping_failed))
+                return@launch
+            }
+            val startedAt = System.currentTimeMillis()
+            pingResultUntil = SystemClock.elapsedRealtime() + PING_RESULT_RESET_MS
+            AppLog.i(TAG, "[NOTIF] пинг: замер до $serverId")
+            var config: String? = null
+            var host: String? = null
+            var port = 0
+            try {
+                val ds = DataStoreManager(applicationContext)
+                val groupKey = parseGroupKey(serverId)
+                if (groupKey != null) {
+                    val (providerId, group) = groupKey
+                    val provider = ds.loadProviders().firstOrNull { it.id == providerId }
+                    config = provider?.rawConfigs?.get(group)
+                    val node = ds.loadServers().firstOrNull { it.providerId == providerId && it.group == group }
+                    host = node?.address
+                    port = node?.port ?: 0
+                    AppLog.d(
+                        TAG,
+                        "[NOTIF] пинг: группа \"$group\", config из подписки=${config != null}, fallback=$host:$port"
+                    )
+                } else {
+                    val server = ds.loadServers().firstOrNull { it.id == serverId }
+                    if (server == null) {
+                        AppLog.w(TAG, "[NOTIF] пинг: сервер $serverId не найден")
+                    } else {
+                        config = XrayCore.buildConfig(server)
+                        host = server.address
+                        port = server.port
+                        AppLog.d(TAG, "[NOTIF] пинг: узел $host:$port")
+                    }
+                }
+            } catch (t: Throwable) {
+                AppLog.e(TAG, "[NOTIF] пинг: не удалось подготовить конфиг", t)
+            }
+            val fast = if (config != null) {
+                try {
+                    FastPing.measure(config!!)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    AppLog.w(TAG, "[NOTIF] пинг: FastPing ошибка ${t.javaClass.simpleName}: ${t.message}")
+                    null
+                }
+            } else {
+                null
+            }
+            val latency = fast ?: run {
+                val targetHost = host
+                if (targetHost.isNullOrBlank() || port <= 0) {
+                    AppLog.w(TAG, "[NOTIF] пинг: нет узла для TCP-fallback")
+                    null
+                } else {
+                    AppLog.d(TAG, "[NOTIF] пинг: FastPing без ответа, TCP-fallback $targetHost:$port")
+                    try {
+                        NetPing.tcpLatency(targetHost, port, PING_TIMEOUT_MS)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        AppLog.w(TAG, "[NOTIF] пинг: TCP-fallback ошибка ${t.javaClass.simpleName}: ${t.message}")
+                        null
+                    }
+                }
+            }
+            val text = latency?.let { getString(R.string.notif_ping_result, "$it мс") }
+                ?: getString(R.string.notif_ping_failed)
+            AppLog.i(TAG, "[NOTIF] пинг: $text (${System.currentTimeMillis() - startedAt} мс)")
+            updateNotification(text)
+            delay(PING_RESULT_RESET_MS)
+            pingResultUntil = 0L
+            if (RuntimeStatus.state.value == ConnState.CONNECTED) {
+                updateNotification(notificationText())
+                AppLog.d(TAG, "[NOTIF] пинг: обычный текст уведомления восстановлен")
+            }
+        }
+    }
+
+    override fun onRevoke() {
+        AppLog.w(TAG, "[SERVICE] onRevoke: VPN-разрешение отозвано пользователем/системой")
+        stopTunnel()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        AppLog.i(TAG, "[SERVICE] onDestroy: generation=$generation")
+        generation++
+        scope.cancel()
+        releaseScope.launch {
+            AppLog.d(TAG, "[SERVICE] onDestroy: фоновая очистка ресурсов")
+            session.withLock { releaseTunnel() }
+            AppLog.d(TAG, "[SERVICE] onDestroy: очистка завершена")
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    private fun startSession(serverId: String?, providerId: String? = null, group: String? = null) {
+        val gen = ++generation
+        AppLog.i(TAG, "[CONNECT] startSession: serverId=$serverId, providerId=$providerId, group=$group, generation=$gen")
+
+        RuntimeStatus.serverId.value = serverId
+        RuntimeStatus.state.value = ConnState.CONNECTING
+        RuntimeStatus.error.value = null
+        RuntimeStatus.upload.value = 0L
+        RuntimeStatus.download.value = 0L
+        updateNotification(
+            getString(R.string.notification_connecting) + " · " + (group ?: connectionLabel())
+        )
+
+        statsJob?.cancel()
+        connectJob?.cancel()
+        pingJob?.cancel()
+        pingJob = null
+        pingResultUntil = 0L
+        ensureForeground()
+
+        connectJob = scope.launch {
+            session.withLock {
+                AppLog.d(TAG, "[CONNECT] захвачена сессия, освобождаю предыдущие ресурсы")
+                val releaseStartedAt = System.currentTimeMillis()
+                releaseTunnel()
+                AppLog.d(TAG, "[CONNECT] предыдущие ресурсы освобождены за ${System.currentTimeMillis() - releaseStartedAt} мс")
+                try {
+                    val settings = loadSettings()
+                    AppLog.i(
+                        TAG,
+                        "[TUN] настройки: socks=${settings.socksPort}, http=${if (settings.httpInbound) "on:${settings.httpPort}" else "off"}, " +
+                            "sniffing=${settings.sniffing}, dnsJson=${settings.dnsJson}, dnsLocal=${settings.dnsLocal}, " +
+                            "fragment=${settings.fragment}, mux=${settings.mux}/${settings.muxTcp}/${settings.muxXudp}/${settings.muxQuic}, " +
+                            "lan=${settings.lan}, perApp=${settings.perAppMode}/${settings.perAppList.size}, " +
+                            "socksAuth=${settings.socksAuth}, ua=${settings.routingUa}"
+                    )
+                    engine = XrayEngine(settings.socksPort)
+                    val loadStartedAt = System.currentTimeMillis()
+                    val servers = DataStoreManager(this@ProxyService).loadServers()
+                    AppLog.d(
+                        TAG,
+                        "[CONNECT] loadServers: ${servers.size} серверов за ${System.currentTimeMillis() - loadStartedAt} мс"
+                    )
+                    val resolvedId = serverId ?: throw IllegalStateException("Не передан server_id")
+                    val isGroup = !group.isNullOrBlank()
+                    val server = if (isGroup) {
+                        null
+                    } else {
+                        servers.firstOrNull { it.id == resolvedId }
+                            ?: throw IllegalStateException("Сервер не найден: $resolvedId")
+                    }
+                    if (server != null) {
+                        AppLog.i(
+                            TAG,
+                            "[CONNECT] сервер: id=${server.id}, protocol=${server.protocol}, " +
+                                "${server.address}:${server.port}, network=${server.network}, tls=${server.tls}"
+                        )
+                    } else {
+                        AppLog.i(TAG, "[CONNECT] группа: provider=$providerId, \"$group\"")
+                    }
+                    val target = server
+                        ?: servers.firstOrNull { it.providerId == providerId && it.group == group }
+                    RuntimeStatus.host.value = target?.address
+                    RuntimeStatus.port.value = target?.port ?: 0
+
+                    val providers = DataStoreManager(this@ProxyService).loadProviders()
+                    val provider = if (isGroup) {
+                        providers.firstOrNull { it.id == providerId }
+                    } else {
+                        providers.firstOrNull { it.id == server?.providerId }
+                    }
+                    AppLog.i(
+                        TAG,
+                        "[PARAM] провайдер: " + (
+                            provider?.let { "id=${it.id}, title=\"${it.title}\", params=${it.params.size}, disabled=${it.disabledParams.size}" }
+                                ?: "нет (ручной сервер/группа без подписки)"
+                            )
+                    )
+                    if (provider != null) logUnsupportedParams(provider)
+
+                    if (gen != generation) {
+                        AppLog.w(TAG, "[CONNECT] generation $gen устарел (текущая $generation), отмена")
+                        releaseTunnel()
+                        return@withLock
+                    }
+
+                    val tunStartedAt = System.currentTimeMillis()
+                    AppLog.d(
+                        TAG,
+                        "[TUN] Builder: session=BAR-COM, addr=10.1.10.1/30, route=0.0.0.0/0, " +
+                            "dns=1.1.1.1, mtu=8500"
+                    )
+                    val builder = Builder()
+                        .setSession("BAR-COM")
+                        .addAddress("10.1.10.1", 30)
+                        .addRoute("0.0.0.0", 0)
+                        .addDnsServer("1.1.1.1")
+                        .setMtu(8500)
+                    applyTunParams(builder, provider, settings)
+                    val fd = builder.establish()
+                        ?: throw IllegalStateException("VPN не разрешён пользователем")
+                    tun = fd
+                    AppLog.i(
+                        TAG,
+                        "[TUN] establish: fd=${fd.fd}, mtu=8500, прошло ${System.currentTimeMillis() - tunStartedAt} мс"
+                    )
+
+                    if (gen != generation) {
+                        AppLog.w(TAG, "[CONNECT] generation $gen устарел после establish, отмена")
+                        releaseTunnel()
+                        return@withLock
+                    }
+
+                    val engineStartedAt = System.currentTimeMillis()
+                    val geoDir = ensureGeoAssets()
+
+                    val custom = customConfig(provider)
+                    val baseConfig = when {
+                        custom != null -> custom
+                        isGroup -> {
+                            val groupNodes = servers.filter { it.providerId == providerId && it.group == group }
+                            AppLog.d(TAG, "[CONFIG] группа \"$group\": узлов в подписке=${groupNodes.size}")
+                            val fromPanel = provider?.rawConfigs?.get(group.orEmpty())
+                            when {
+                                fromPanel != null -> {
+                                    AppLog.i(TAG, "[CONFIG] беру конфиг группы из подписки (${fromPanel.length} симв.) — балансировщик панели")
+                                    AppLog.i(TAG, "[CONFIG] панель: " + XrayCore.describePanelBalancing(fromPanel))
+                                    fromPanel
+                                }
+                                groupNodes.isNotEmpty() -> XrayCore.buildGroupConfig(group.orEmpty(), groupNodes, settings.socksPort)
+                                else -> throw IllegalStateException("В группе \"$group\" нет узлов")
+                            }
+                        }
+                        else -> XrayCore.buildConfig(server!!, settings.socksPort)
+                    }
+                    val socksAuth = XrayCore.resolveSocksAuth(provider, settings)
+                    val config = XrayCore.applySocksAuth(
+                        XrayCore.applyMux(
+                            XrayCore.applyLocalSettings(XrayCore.ensureStats(baseConfig), settings, provider),
+                            provider,
+                            settings.mux,
+                            settings.muxTcp,
+                            settings.muxXudp,
+                            settings.muxQuic
+                        ),
+                        socksAuth.first,
+                        socksAuth.second
+                    )
+                    AppLog.d(TAG, "[XRAY] запуск ядра, socks-port=${settings.socksPort}, конфиг ${config.length} симв.")
+                    if (!engine.start(config, geoDir)) {
+                        throw IllegalStateException(engine.lastError() ?: "xray-core не запустился")
+                    }
+                    AppLog.i(
+                        TAG,
+                        "[XRAY] ядро готово: SOCKS 127.0.0.1:${settings.socksPort}, прошло ${System.currentTimeMillis() - engineStartedAt} мс"
+                    )
+
+                    if (gen != generation) {
+                        AppLog.w(TAG, "[CONNECT] generation $gen устарел после запуска ядра, отмена")
+                        releaseTunnel()
+                        return@withLock
+                    }
+
+                    val tunnelStartedAt = System.currentTimeMillis()
+                    if (socksAuth.first.isNotEmpty() && socksAuth.second.isEmpty()) {
+                        AppLog.w(TAG, "[INBOUND] socks-логин задан, но пароль пуст: tun2socks пойдёт с пустым паролем")
+                    }
+                    HevTunnel.start(
+                        this@ProxyService,
+                        fd.fd,
+                        socksAuth.first,
+                        socksAuth.second,
+                        settings.socksPort
+                    )
+                    tunnelStarted = true
+                    AppLog.i(
+                        TAG,
+                        "[TUN] tun2socks запущен: fd=${fd.fd}, socks-port=${settings.socksPort}, " +
+                            "socks-auth=${if (socksAuth.second.isNotEmpty()) "manual" else "noauth"}, " +
+                            "прошло ${System.currentTimeMillis() - tunnelStartedAt} мс"
+                    )
+
+                    if (gen != generation) {
+                        AppLog.w(TAG, "[CONNECT] generation $gen устарел после запуска tun2socks, отмена")
+                        releaseTunnel()
+                        return@withLock
+                    }
+
+                    RuntimeStatus.state.value = ConnState.CONNECTED
+                    connectedAtMs = System.currentTimeMillis()
+                    speedUpBps = 0.0
+                    speedDownBps = 0.0
+                    lastTickMs = SystemClock.elapsedRealtime()
+                    AppLog.i(TAG, "[CONNECT] состояние CONNECTED (serverId=$resolvedId, generation=$gen)")
+                    updateNotification(notificationText())
+                    scope.launch {
+                        try {
+                            DataStoreManager(this@ProxyService).saveLastServerId(resolvedId)
+                            AppLog.d(TAG, "[CONNECT] lastServerId сохранён: $resolvedId")
+                        } catch (t: Throwable) {
+                            AppLog.e(TAG, "[CONNECT] не удалось сохранить lastServerId=$resolvedId", t)
+                        }
+                    }
+                    statsJob = scope.launch { statsLoop(gen) }
+                    val checkUrl = provider?.let { p ->
+                        p.param(Managed.CHECK_URL)?.takeIf { p.isParamEnabled(Managed.CHECK_URL) }
+                    }
+                    if (checkUrl != null && gen == generation) {
+                        scope.launch { checkUrlViaProxy(checkUrl, gen, settings.socksPort, settings.routingUa) }
+                    }
+                    currentSocksPort = settings.socksPort
+                    lastIpTickMs = SystemClock.elapsedRealtime()
+                    // новое подключение — прежний адрес мог быть с другого узла, показываем актуальный
+                    exitIp = null
+                    exitIpAtMs = 0L
+                    scope.launch {
+                        // ядро принимает SOCKS не мгновенно после CONNECTED — даём ему пару секунд,
+                        // иначе первые попытки рвутся на handshake/EOF
+                        delay(4_000)
+                        refreshExitIp(gen, settings.socksPort)
+                        if (gen == generation && exitIp == null) {
+                            delay(8_000)
+                            refreshExitIp(gen, settings.socksPort)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    AppLog.i(TAG, "[CONNECT] подключение отменено (generation=$gen)")
+                    releaseTunnel()
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "[CONNECT] ошибка подключения (serverId=$serverId, generation=$gen)", e)
+                    releaseTunnel()
+                    if (gen == generation) {
+                        RuntimeStatus.state.value = ConnState.ERROR
+                        RuntimeStatus.error.value = e.message ?: e.javaClass.simpleName
+                        stopSelf()
+                    } else {
+                        AppLog.d(TAG, "[CONNECT] ошибка устаревшей сессии проигнорирована")
+                    }
+                }
+            }
+        }
+    }
+
+    /** Кастомный конфиг xray из подписки: используется целиком, если передан и включён. */
+    private fun customConfig(provider: Provider?): String? {
+        if (provider == null || !provider.isParamEnabled(Managed.CUSTOM_CONFIG)) return null
+        val raw = provider.param(Managed.CUSTOM_CONFIG) ?: return null
+        return try {
+            val element = Json.parseToJsonElement(raw)
+            if (element !is JsonObject) {
+                AppLog.w(TAG, "[CONFIG] custom-tunnel-config не JSON-объект, откат на обычный конфиг")
+                return null
+            }
+            AppLog.i(TAG, "[CONFIG] кастомный конфиг из подписки, ${raw.length} симв.")
+            element.toString()
+        } catch (t: Throwable) {
+            AppLog.e(TAG, "[CONFIG] кастомный конфиг не разобран, откат на обычный", t)
+            null
+        }
+    }
+
+    /** Один раз читает локальные настройки туннеля из DataStore. */
+    private suspend fun loadSettings(): XraySettings {
+        val ds = DataStoreManager(this)
+        val quic = ds.loadMuxQuic().trim().lowercase().let {
+            if (it == "accept") "allow" else it
+        }
+        return XraySettings(
+            socksPort = ds.loadSocksPort().toIntOrNull()?.coerceIn(1, 65535) ?: DEFAULT_SOCKS_PORT,
+            httpInbound = ds.loadHttpInbound(),
+            httpPort = ds.loadHttpPort().toIntOrNull()?.coerceIn(1, 65535) ?: DEFAULT_HTTP_PORT,
+            sniffing = ds.loadSniffing(),
+            fragment = ds.loadFragment(),
+            dnsLocal = ds.loadDnsLocal(),
+            dnsJson = ds.loadDnsJson(),
+            dnsIp = ds.loadDnsIp(),
+            dnsPort = ds.loadDnsPort().toIntOrNull()?.coerceIn(1, 65535) ?: DEFAULT_DNS_PORT,
+            dnsDoh = ds.loadDnsDoh(),
+            mux = ds.loadMux(),
+            muxTcp = ds.loadMuxTcp().toIntOrNull() ?: DEFAULT_MUX_CONCURRENCY,
+            muxXudp = ds.loadMuxXudp().toIntOrNull() ?: DEFAULT_MUX_CONCURRENCY,
+            muxQuic = if (quic in MUX_QUIC_VALUES) quic else "skip",
+            lan = ds.loadLan(),
+            perAppMode = ds.loadPerAppMode(),
+            perAppList = ds.loadPerAppList(),
+            socksAuth = ds.loadSocksAuth(),
+            socksUser = ds.loadSocksUser(),
+            socksPass = ds.loadSocksPass(),
+            routingUa = ds.loadRoutingUa()
+        )
+    }
+
+    /** Параметры Xray, которые на Android не реализуемы: пишем один раз при старте сессии. */
+    private fun logUnsupportedParams(provider: Provider) {
+        provider.params.forEach { (key, _) ->
+            if (key in UNSUPPORTED_PARAMS || UNSUPPORTED_PREFIXES.any { key.startsWith(it) }) {
+                AppLog.i(TAG, "[PARAM] не поддерживается на Android: $key")
+            }
+        }
+        provider.param(Managed.TUN_ENABLE)?.let { value ->
+            AppLog.i(TAG, "[PARAM] tun-enable=$value: на Android всегда поднимается VPN-туннель")
+        }
+    }
+
+    /** Маршруты и per-app правила VpnService.Builder: настройки приложения, затем параметры подписки. */
+    private fun applyTunParams(builder: Builder, provider: Provider?, settings: XraySettings) {
+        // Себя из per-app списка убираем: в allowlist это даёт петлю, в bypass — дубль с addDisallowedApplication ниже.
+        val safeSettings = if (packageName in settings.perAppList) {
+            AppLog.w(TAG, "[PERAPP] пакет приложения $packageName убран из списка (петля/дубль)")
+            settings.copy(perAppList = settings.perAppList - packageName)
+        } else {
+            settings
+        }
+        val providerPerApp = provider != null && provider.isParamEnabled(Managed.PER_APP_MODE)
+        val settingsAllowList = !providerPerApp &&
+            safeSettings.perAppMode.trim().lowercase() == "on" &&
+            safeSettings.perAppList.isNotEmpty()
+        // себя из VPN исключаем всегда (иначе петля: xray -> tun -> xray), кроме allowlist-режима:
+        // приложение в белый список не входит и ходит напрямую.
+        if (!settingsAllowList) {
+            try {
+                builder.addDisallowedApplication(packageName)
+                AppLog.d(TAG, "[PARAM] $packageName исключён из VPN (нет петли)")
+            } catch (e: Exception) {
+                AppLog.w(TAG, "[PARAM] addDisallowedApplication($packageName) не удался: ${e.message}", e)
+            }
+        } else {
+            AppLog.d(TAG, "[PERAPP] allowlist: $packageName не исключаю — не в списке, идёт напрямую")
+        }
+        if (providerPerApp) {
+            applyPerApp(builder, provider)
+        } else {
+            applySettingsPerApp(builder, safeSettings)
+        }
+        if (settings.lan) applyLan(builder)
+        if (provider == null) {
+            AppLog.d(TAG, "[PARAM] маршрутизация по умолчанию: 0.0.0.0/0, локальные сети в туннеле")
+            return
+        }
+        if (provider.param(Managed.INCLUDE_ALL) != null) {
+            if (provider.paramBool(Managed.INCLUDE_ALL)) {
+                AppLog.d(TAG, "[PARAM] include-all-networks-enable=true: маршрут по умолчанию 0.0.0.0/0")
+            } else {
+                AppLog.w(TAG, "[PARAM] include-all-networks-enable=false не реализуемо: Android-туннель всегда ловит 0.0.0.0/0")
+            }
+        }
+        val cidrs = LinkedHashSet<String>()
+        if (provider.param(Managed.EXCLUDE_LOCAL) != null) {
+            if (provider.paramBool(Managed.EXCLUDE_LOCAL)) {
+                cidrs += LOCAL_CIDRS
+            } else {
+                AppLog.i(TAG, "[PARAM] exclude-local-networks-enable=false: локальные сети остаются в туннеле")
+            }
+        }
+        val routesParam = provider.param(Managed.EXCLUDE_ROUTES)
+        if (!routesParam.isNullOrBlank()) {
+            val routes = routesParam.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            cidrs += routes
+            AppLog.i(TAG, "[PARAM] exclude-routes из подписки: ${routes.size} подсетей")
+        }
+        if (cidrs.isEmpty()) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            AppLog.w(
+                TAG,
+                "[PARAM] excludeRoute недоступен на API ${Build.VERSION.SDK_INT} (< 33): " +
+                    "${cidrs.size} подсетей не исключены"
+            )
+            return
+        }
+        var applied = 0
+        cidrs.forEach { cidr ->
+            val prefix = parseCidr(cidr)
+            if (prefix == null) {
+                AppLog.w(TAG, "[PARAM] exclude-routes: некорректный CIDR '$cidr', пропуск")
+            } else {
+                try {
+                    builder.excludeRoute(prefix)
+                    applied++
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "[PARAM] excludeRoute($cidr) ошибка", e)
+                }
+            }
+        }
+        AppLog.i(TAG, "[PARAM] excludeRoute: $applied из ${cidrs.size} подсетей (${cidrs.joinToString()})")
+    }
+
+    /**
+     * per-app-proxy-mode: on — allowlist, bypass/off — denylist; per-app-proxy-list-invert меняет местами.
+     */
+    private fun applyPerApp(builder: Builder, provider: Provider?) {
+        if (provider == null || !provider.isParamEnabled(Managed.PER_APP_MODE)) return
+        val rawMode = provider.param(Managed.PER_APP_MODE) ?: return
+        val mode = rawMode.trim().lowercase()
+        val allowFromMode = when (mode) {
+            "on" -> true
+            "bypass", "off" -> false
+            else -> {
+                AppLog.w(TAG, "[PARAM] per-app-proxy-mode неизвестен: '$rawMode', обычный режим")
+                return
+            }
+        }
+        val invert = provider.paramBool(Managed.PER_APP_BYPASS)
+        val allow = if (invert) !allowFromMode else allowFromMode
+        val packages = provider.param(Managed.PER_APP_LIST).orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val installed = packages.filter { isPackageInstalled(it) }
+        if (installed.size != packages.size) {
+            AppLog.w(TAG, "[PARAM] per-app: ${packages.size - installed.size} пакетов не установлены и пропущены")
+        }
+        installed.forEach { pkg ->
+            try {
+                if (allow) builder.addAllowedApplication(pkg) else builder.addDisallowedApplication(pkg)
+            } catch (e: Exception) {
+                AppLog.e(TAG, "[PARAM] per-app: не удалось применить '$pkg'", e)
+            }
+        }
+        AppLog.i(
+            TAG,
+            "[PARAM] per-app ${if (allow) "allow" else "bypass"}: ${installed.size} приложений" +
+                if (invert) " (invert)" else ""
+        )
+    }
+
+    /**
+     * per-app из настроек: on — allowlist, bypass — denylist.
+     * Применяется, только если подписка не передала свой per-app-proxy-mode.
+     */
+    private fun applySettingsPerApp(builder: Builder, settings: XraySettings) {
+        val mode = settings.perAppMode.trim().lowercase()
+        if (mode != "on" && mode != "bypass") {
+            AppLog.d(TAG, "[PERAPP] выключен (mode='${settings.perAppMode}')")
+            return
+        }
+        val allow = mode == "on"
+        val packages = settings.perAppList
+        if (packages.isEmpty()) {
+            AppLog.w(TAG, "[PERAPP] mode=$mode, но список приложений пуст — правило не применяю")
+            return
+        }
+        val installed = packages.filter { isPackageInstalled(it) }
+        if (installed.size != packages.size) {
+            AppLog.w(TAG, "[PERAPP] ${packages.size - installed.size} пакетов не установлены и пропущены")
+        }
+        installed.forEach { pkg ->
+            try {
+                if (allow) builder.addAllowedApplication(pkg) else builder.addDisallowedApplication(pkg)
+            } catch (e: Exception) {
+                AppLog.e(TAG, "[PERAPP] не удалось применить '$pkg'", e)
+            }
+        }
+        AppLog.i(TAG, "[PERAPP] ${if (allow) "allow" else "bypass"}: ${installed.size} приложений")
+    }
+
+    /** LAN из настроек: IPv4-only семейство + allowBypass (локальная сеть не блокируется). */
+    private fun applyLan(builder: Builder) {
+        try {
+            builder.allowFamily(OsConstants.AF_INET)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "[LAN] allowFamily(AF_INET) не удался: ${e.message}", e)
+        }
+        try {
+            builder.allowBypass()
+        } catch (e: Exception) {
+            AppLog.w(TAG, "[LAN] allowBypass() не удался: ${e.message}", e)
+        }
+        AppLog.i(TAG, "[LAN] allowFamily(AF_INET) + allowBypass(): локальная сеть не блокируется")
+    }
+
+    private fun isPackageInstalled(pkg: String): Boolean = try {
+        packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    /** "10.0.0.0/8" -> IpPrefix; null, если строка некорректна. */
+    private fun parseCidr(cidr: String): IpPrefix? {
+        val address = cidr.substringBefore('/').trim()
+        val length = cidr.substringAfter('/', "").trim().toIntOrNull() ?: return null
+        if (address.isEmpty() || length !in 0..32) return null
+        return try {
+            IpPrefix(InetAddress.getByName(address), length)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Проверка живости из подписки: HTTP GET через локальный SOCKS xray (порт и UA из настроек). */
+    private fun checkUrlViaProxy(url: String, gen: Int, socksPort: Int, userAgent: String) {
+        val target = url.trim()
+        if (!target.startsWith("http://") && !target.startsWith("https://")) {
+            AppLog.w(TAG, "[CHECK] check-url-via-proxy не HTTP(S): схема='${target.substringBefore("://", "?")}', проверка пропущена")
+            return
+        }
+        val startedAt = System.currentTimeMillis()
+        AppLog.i(TAG, "[CHECK] GET через SOCKS 127.0.0.1:$socksPort: ${AppLog.maskUrl(target)} (UA=$userAgent)")
+        var connection: HttpURLConnection? = null
+        try {
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+            val conn = URL(target).openConnection(proxy) as? HttpURLConnection
+                ?: throw IllegalStateException("URL не HTTP(S)")
+            connection = conn
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 10_000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", userAgent.ifBlank { "Xray/3.5.0" })
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { it.readBytes() }?.size ?: 0
+            if (gen == generation) {
+                AppLog.i(
+                    TAG,
+                    "[CHECK] ответ $code, тело $bytes байт, ${System.currentTimeMillis() - startedAt} мс: ${AppLog.maskUrl(target)}"
+                )
+            }
+        } catch (t: Throwable) {
+            AppLog.w(
+                TAG,
+                "[CHECK] ошибка проверки ${AppLog.maskUrl(target)} за ${System.currentTimeMillis() - startedAt} мс: " +
+                    "${t.javaClass.simpleName}: ${t.message}",
+                t
+            )
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private suspend fun statsLoop(gen: Int) {
+        AppLog.d(TAG, "[TRAFFIC] тикер запущен (generation=$gen, интервал 1 с, лог раз в 10 с)")
+        var tick = 0
+        // ядро отдаёт дельты с момента прошлого запроса — накапливаем сами
+        var totalUp = 0L
+        var totalDown = 0L
+        val watchdogEnabled = try {
+            DataStoreManager(applicationContext).loadWatchdogEnabled()
+        } catch (t: Throwable) {
+            AppLog.e(TAG, "[WATCHDOG] не удалось прочитать настройку", t)
+            false
+        }
+        AppLog.i(
+            TAG,
+            "[WATCHDOG] включён=$watchdogEnabled, порог ${WATCHDOG_IDLE_SECONDS} с, " +
+                "максимум перезапусков подряд $MAX_WATCHDOG_RESTARTS"
+        )
+        var watchdogLastTotal = -1L
+        var watchdogLastChangeAt = SystemClock.elapsedRealtime()
+        while (true) {
+            if (gen != generation) {
+                AppLog.d(TAG, "[TRAFFIC] тикер остановлен: generation=$gen устарел (текущая $generation)")
+                return
+            }
+            if (tick % 5 == 0) {
+                notifLines = runCatching { DataStoreManager(applicationContext).loadNotificationLines() }.getOrNull() ?: notifLines
+            }
+            val (up, down) = engine.traffic()
+            totalUp += up
+            totalDown += down
+            RuntimeStatus.upload.value = totalUp
+            RuntimeStatus.download.value = totalDown
+
+            if (watchdogEnabled && RuntimeStatus.state.value == ConnState.CONNECTED) {
+                val total = totalUp + totalDown
+                val now = SystemClock.elapsedRealtime()
+                if (watchdogLastTotal < 0L || total != watchdogLastTotal) {
+                    watchdogLastTotal = total
+                    watchdogLastChangeAt = now
+                    // трафик пошёл — соединение живо, блокировка исчерпания снимается
+                    watchdogExhausted = false
+                    if (watchdogRestarts > 0) {
+                        AppLog.i(TAG, "[WATCHDOG] трафик возобновился, счётчик перезапусков сброшен")
+                        watchdogRestarts = 0
+                    }
+                } else if (!watchdogExhausted) {
+                    val idleSeconds = (now - watchdogLastChangeAt) / 1_000
+                    if (idleSeconds >= WATCHDOG_IDLE_SECONDS) {
+                        if (watchdogRestarts >= MAX_WATCHDOG_RESTARTS) {
+                            watchdogExhausted = true
+                            AppLog.w(TAG, "[WATCHDOG] попытки исчерпаны")
+                        } else {
+                            watchdogRestarts++
+                            watchdogLastChangeAt = now
+                            val currentId = RuntimeStatus.serverId.value
+                            AppLog.w(
+                                TAG,
+                                "[WATCHDOG] трафика нет $idleSeconds с, переподключаюсь к $currentId"
+                            )
+                            restartLastSession("[WATCHDOG]", currentId)
+                        }
+                    }
+                }
+            }
+
+            // скорость считаем из дельты ядра за прошедший интервал
+            val nowTick = SystemClock.elapsedRealtime()
+            val dtMs = nowTick - lastTickMs
+            if (lastTickMs > 0L && dtMs > 200L) {
+                speedUpBps = up * 1000.0 / dtMs
+                speedDownBps = down * 1000.0 / dtMs
+            }
+            lastTickMs = nowTick
+
+            if (tick++ % 10 == 0) {
+                AppLog.d(TAG, "[TRAFFIC] итого upload=$totalUp, download=$totalDown (дельта $up/$down)")
+            }
+            // уведомление обновляем каждую секунду, чтобы время и скорость тикали
+            val pingWindow = SystemClock.elapsedRealtime() < pingResultUntil
+            if (!pingWindow) {
+                updateNotification(notificationText())
+            }
+            // внешний IP перепроверяем раз в 5 минут, пока туннель активен
+            val ipTickNow = SystemClock.elapsedRealtime()
+            if (ipTickNow - lastIpTickMs >= IP_REFRESH_MS) {
+                lastIpTickMs = ipTickNow
+                if (gen == generation) {
+                    scope.launch { refreshExitIp(gen, currentSocksPort) }
+                }
+            }
+            // опрос ядра раз в секунду (по просьбе: строка уведомления обновляется каждую секунду)
+            delay(1_000)
+        }
+    }
+
+    private fun stopTunnel() {
+        AppLog.i(TAG, "[SERVICE] stopTunnel: generation=$generation, state=${RuntimeStatus.state.value}")
+        generation++
+        connectJob?.cancel()
+        statsJob?.cancel()
+        pingJob?.cancel()
+        connectJob = null
+        statsJob = null
+        pingJob = null
+        pingResultUntil = 0L
+        watchdogRestarts = 0
+        watchdogExhausted = false
+        RuntimeStatus.reset()
+        lastNotificationText = null
+        AppLog.d(TAG, "[SERVICE] stopTunnel: RuntimeStatus сброшен, ресурсы освобождаются в фоне")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        releaseScope.launch { session.withLock { releaseTunnel() } }
+        stopSelf()
+    }
+
+    private fun ensureGeoAssets(): String = GeoAssets.ensure(this)
+
+    private fun releaseTunnel() {
+        AppLog.d(TAG, "[SERVICE] releaseTunnel: tunnelStarted=$tunnelStarted, tun=${tun?.fd}")
+        if (tunnelStarted) {
+            try {
+                HevTunnel.stop()
+                AppLog.d(TAG, "[SERVICE] releaseTunnel: TProxyStopService выполнен")
+            } catch (e: Exception) {
+                AppLog.e(TAG, "[SERVICE] releaseTunnel: TProxyStopService ошибка", e)
+            }
+            tunnelStarted = false
+        }
+        val engineStoppedAt = System.currentTimeMillis()
+        // tun закрываем даже если остановка ядра бросила исключение: иначе fd утечёт.
+        runCatching { engine.stop() }.onFailure {
+            AppLog.e(TAG, "[SERVICE] releaseTunnel: ошибка остановки ядра", it)
+        }
+        AppLog.d(TAG, "[SERVICE] releaseTunnel: ядро остановлено за ${System.currentTimeMillis() - engineStoppedAt} мс")
+        try {
+            tun?.close()
+            AppLog.d(TAG, "[SERVICE] releaseTunnel: tun закрыт")
+        } catch (e: Exception) {
+            AppLog.e(TAG, "[SERVICE] releaseTunnel: ошибка закрытия tun", e)
+        }
+        tun = null
+        AppLog.d(TAG, "[SERVICE] releaseTunnel: ресурсы освобождены")
+    }
+
+    private fun ensureForeground() {
+        AppLog.d(TAG, "[SERVICE] startForeground (channel=$CHANNEL_ID)")
+        notifLines = runCatching {
+            kotlinx.coroutines.runBlocking { DataStoreManager(this@ProxyService).loadNotificationLines() }
+        }.getOrElse { null }
+        startForeground(NOTIFICATION_ID, buildNotification(notificationText()))
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Прокси",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply { setShowBadge(false) }
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+            AppLog.d(TAG, "[SERVICE] канал уведомлений создан: $CHANNEL_ID")
+        }
+    }
+
+    private fun buildNotification(text: String = "Прокси активен"): Notification {
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        // Строки «скорость / трафик / подключение / время» — каждая с новой строки.
+        val lines = text.split('\n').filter { it.isNotBlank() }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(lines.firstOrNull() ?: text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+            .setSmallIcon(R.drawable.ic_tile_logo)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+        // requestCode у каждого действия свой, иначе PendingIntent'ы перезаписывают друг друга.
+        when (RuntimeStatus.state.value) {
+            ConnState.CONNECTED -> builder
+                .addAction(0, getString(R.string.notif_action_disconnect), servicePendingIntent(1, ACTION_STOP))
+                .addAction(0, getString(R.string.notif_action_reconnect), servicePendingIntent(2, ACTION_RECONNECT))
+                .addAction(0, getString(R.string.notif_action_ping), servicePendingIntent(3, ACTION_PING))
+            ConnState.DISCONNECTED -> builder
+                .addAction(0, getString(R.string.notif_action_connect), servicePendingIntent(4, ACTION_START))
+            else -> builder
+                .addAction(0, getString(R.string.notif_action_disconnect), servicePendingIntent(1, ACTION_STOP))
+        }
+        return builder.build()
+    }
+
+    private fun servicePendingIntent(requestCode: Int, action: String): PendingIntent =
+        PendingIntent.getService(
+            this,
+            requestCode,
+            Intent(this, ProxyService::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+    /** Обновляет текст уведомления только когда он изменился (экономия батареи). */
+    private fun updateNotification(text: String) {
+        if (text == lastNotificationText) return
+        lastNotificationText = text
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(NOTIFICATION_ID, buildNotification(text))
+        }
+    }
+
+    /** Собирает многострочный текст уведомления по настройкам пользователя. */
+    private fun notificationText(): String {
+        val lines = notifLines ?: return "${connectionLabel()} · ${trafficText()}"
+        val parts = ArrayList<String>(5)
+        if (lines.connection) parts += "Подключение: ${connectionLabel()}"
+        if (lines.ip) {
+            val ip = exitIp
+            if (!ip.isNullOrBlank()) parts += getString(R.string.notif_ip_value, ip)
+        }
+        if (lines.speed) parts += "Скорость: ${speedText()}"
+        if (lines.traffic) parts += "Передано: ${trafficText()}"
+        if (lines.duration && connectedAtMs > 0) parts += "Время: ${durationText()}"
+        return if (parts.isEmpty()) getString(R.string.app_name) else parts.joinToString("\n")
+    }
+
+    /** Внешний IP берём через туннель: сразу после подключения и дальше раз в 5 минут. */
+    private fun refreshExitIp(gen: Int, socksPort: Int) {
+        val now = System.currentTimeMillis()
+        if (exitIp != null && now - exitIpAtMs < IP_REFRESH_MS) return
+        if (exitIpRefreshing) return
+        exitIpRefreshing = true
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+            var lastError: Throwable? = null
+            try {
+                // Только через SOCKS: TUN не перехватывает трафик самого VPN-приложения,
+                // поэтому «обычный» запрос вернул бы адрес провайдера, а не узла.
+                for (url in IP_CHECK_URLS) {
+                    if (gen != generation) return@launch
+                    var connection: HttpURLConnection? = null
+                    try {
+                        val conn = URL(url).openConnection(proxy) as? HttpURLConnection
+                            ?: throw IllegalStateException("URL не HTTP(S)")
+                        connection = conn
+                        conn.requestMethod = "GET"
+                        conn.instanceFollowRedirects = true
+                        conn.connectTimeout = 6_000
+                        conn.readTimeout = 6_000
+                        conn.setRequestProperty("User-Agent", "Xray/3.5.0")
+                        conn.setRequestProperty("Accept", "text/plain, */*")
+                        val raw = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.trim()
+                        val value = raw.takeIf { it.length in 7..15 && it.count { c -> c == '.' } == 3 }
+                            ?: IPV4_REGEX.find(raw)?.value
+                        if (value != null) {
+                            if (gen == generation) {
+                                exitIp = value
+                                exitIpAtMs = System.currentTimeMillis()
+                                AppLog.i(TAG, "[IP] внешний адрес: $value (источник ${URL(url).host})")
+                                updateNotification(notificationText())
+                            }
+                            return@launch
+                        }
+                        AppLog.w(TAG, "[IP] ${URL(url).host}: ответ не похож на IP: ${raw.take(120)}")
+                    } catch (t: Throwable) {
+                        lastError = t
+                        AppLog.w(
+                            TAG,
+                            "[IP] ${URL(url).host} через SOCKS: ${t.javaClass.simpleName}: ${t.message}"
+                        )
+                    } finally {
+                        connection?.disconnect()
+                    }
+                }
+                AppLog.w(
+                    TAG,
+                    "[IP] не удалось получить внешний адрес: ${lastError?.javaClass?.simpleName}: ${lastError?.message}"
+                )
+            } finally {
+                exitIpRefreshing = false
+            }
+        }
+    }
+
+    private fun speedText(): String {
+        if (connectedAtMs <= 0L) return getString(R.string.notification_none)
+        return "${formatTraffic(speedUpBps.toLong())}/с ↑ · ${formatTraffic(speedDownBps.toLong())}/с ↓"
+    }
+
+    private fun durationText(): String {
+        val seconds = ((System.currentTimeMillis() - connectedAtMs) / 1000).coerceAtLeast(0)
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = seconds % 60
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+    }
+
+    private fun connectionLabel(): String {
+        val id = RuntimeStatus.serverId.value ?: return getString(R.string.notification_none)
+        val group = id.substringAfter('|', "")
+        return group.ifBlank { id.removePrefix("group:").take(12) }
+    }
+
+    private fun trafficText(): String {
+        val up = formatTraffic(RuntimeStatus.upload.value)
+        val down = formatTraffic(RuntimeStatus.download.value)
+        return "$up ↑ · $down ↓"
+    }
+
+    private fun formatTraffic(bytes: Long): String = when {
+        bytes >= 1L shl 40 -> String.format("%.1f ТБ", bytes / (1L shl 40).toDouble())
+        bytes >= 1L shl 30 -> String.format("%.1f ГБ", bytes / (1L shl 30).toDouble())
+        bytes >= 1L shl 20 -> String.format("%.1f МБ", bytes / (1L shl 20).toDouble())
+        bytes >= 1L shl 10 -> String.format("%.0f КБ", bytes / (1L shl 10).toDouble())
+        else -> "$bytes Б"
+    }
+
+    companion object {
+        const val ACTION_START = "com.xrayclient.app.action.START"
+        const val ACTION_STOP = "com.xrayclient.app.action.STOP"
+        const val ACTION_RECONNECT = "com.xrayclient.app.action.RECONNECT"
+        const val ACTION_PING = "com.xrayclient.app.action.PING"
+        const val EXTRA_SERVER_ID = "server_id"
+        const val EXTRA_PROVIDER_ID = "provider_id"
+        const val EXTRA_GROUP = "group"
+
+        private const val CHANNEL_ID = "proxy_service"
+        private const val NOTIFICATION_ID = 1
+        private const val TAG = "ProxyService"
+
+        private const val PING_TIMEOUT_MS = 1500
+        private const val PING_RESULT_RESET_MS = 10_000L
+
+        /** Watchdog: сколько секунд без изменения трафика считать простоем. */
+        private const val WATCHDOG_IDLE_SECONDS = 30L
+        private const val MAX_WATCHDOG_RESTARTS = 3
+
+        private const val DEFAULT_SOCKS_PORT = 10808
+
+        /** Куда обращаемся за внешним IP (первый доступный) и как часто повторяем, пока туннель активен. */
+        private val IP_CHECK_URLS = listOf(
+            // только домены, которые маршрутизируются через прокси (Amazon-эндпоинты уходят DIRECT)
+            "https://ifconfig.me/ip",
+            "https://api.ipify.org",
+            "https://icanhazip.com",
+            "http://ip-api.com/line?fields=query"
+        )
+        private val IPV4_REGEX = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}\b""")
+        private const val IP_REFRESH_MS = 5 * 60_000L
+        private const val DEFAULT_HTTP_PORT = 10809
+        private const val DEFAULT_DNS_PORT = 10853
+        private const val DEFAULT_MUX_CONCURRENCY = 8
+        private val MUX_QUIC_VALUES = setOf("reject", "allow", "skip")
+
+        /** Параметры Xray, которые на Android применить нельзя (пишем в лог при старте). */
+        private val UNSUPPORTED_PARAMS = setOf(
+            "tun-mode",
+            "tun-type",
+            "xray-tun-enable",
+            "change-user-agent",
+            "block-bind-to-tunnel-enable",
+            "hide-vpn-icon",
+            "manual-block-user-agent"
+        )
+
+        private val UNSUPPORTED_PREFIXES = listOf(
+            "fragmentation-",
+            "noises-",
+            "http-auth-",
+            "autoswitch-",
+            "server-address-resolve-"
+        )
+
+        /** Локальные сети, которые обычно исключают из туннеля. */
+        private val LOCAL_CIDRS = listOf(
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "169.254.0.0/16",
+            "127.0.0.0/8"
+        )
+    }
+}
+
+
+
+

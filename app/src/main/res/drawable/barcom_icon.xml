@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Жёлтый круг -->
+    <path
+        android:fillColor="#FFD700"
+        android:pathData="M54,54m-48,0a48,48 0,1 1,96 0a48,48 0,1 1,-96 0" />
+    
+    <!-- Белый кот -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28c-10,0 -18,5 -22,13c-4,8 -4,17 -1,25c3,8 9,14 16,18l-4,16c-3,10 3,20 12,25c9,5 20,4 28,-3l8,-6c4,-3 9,-3 13,0l8,6c8,7 19,8 28,3c9,-5 15,-15 12,-25l-4,-16c7,-4 13,-10 16,-18c3,-8 3,-17 -1,-25c-4,-8 -12,-13 -22,-13z" />
+    
+    <!-- Глаза -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M46,50m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M62,50m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
+    
+    <!-- Нос -->
+    <path
+        android:fillColor="#FF69B4"
+        android:pathData="M54,57m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0" />
+    
+    <!-- Рот -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M50,61 Q54,65 58,61" />
+    
+    <!-- Усы -->
+    <path
+        android:strokeColor="#000000"
+        android:strokeWidth="0.5"
+        android:pathData="M40,54 L32,52 M40,56 L32,56 M40,58 L32,60" />
+    <path
+        android:strokeColor="#000000"
+        android:strokeWidth="0.5"
+        android:pathData="M68,54 L76,52 M68,56 L76,56 M68,58 L76,60" />
+</vector>

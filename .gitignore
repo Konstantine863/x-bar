@@ -1,0 +1,61 @@
+# Build artifacts
+build/
+app/build/
+.gradle/
+.kotlin/
+.cxx/
+
+# IDE projects
+.idea/
+*.iml
+.vscode/
+
+# Local machine config and signing material (never commit)
+local.properties
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+.env
+
+# Vendored binaries: app/libs/*.aar are required to build and stay tracked,
+# extracted class jars are not.
+app/libs/*.jar
+
+# Local dev scratch (root-level temp dumps, screenshots and scripts)
+/_tmp/
+/_backup/
+/_llama/
+/_screens/*
+!/_screens/render-*.png
+/*.apk
+/*.png
+/*.jpg
+/*.jpeg
+/*.xml
+/*.json
+/*.txt
+/*.py
+/*.pb
+/*.bin
+
+# Release artifacts are uploaded as GitHub release assets, not committed
+dist/*.apk
+
+# OS noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Local-only scratch, design sources and pre-rename history backup
+/.git-sha1/
+/README-AVK.md
+/design/
+/tools/
+*.bak
+*.broken
+*.fixed
+*.before_*
+*.orig
+*.rej
