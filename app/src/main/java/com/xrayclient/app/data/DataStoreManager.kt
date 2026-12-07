@@ -110,7 +110,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         private const val DEFAULT_SORT_TYPE = "without"
         const val DEFAULT_PING_METHOD = "proxy-head"
         const val DEFAULT_PING_VIAPROXY = "double"
-        const val DEFAULT_PING_TIMEOUT = "13"
+        const val DEFAULT_PING_TIMEOUT = "5"
         const val DEFAULT_PING_URL = "https://www.gstatic.com/generate_204"
         const val DEFAULT_PING_RESULT = "time"
     }
