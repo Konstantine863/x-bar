@@ -171,7 +171,10 @@ class ExtendedUiTest {
             awaitAppWindow()
             openSettings()
             // Тумблеры лежат внутри «Настройки приложения» → «Поведение».
-            tapText("Настройки приложения")
+            // Раздел мог остаться раскрытым с прошлого теста — тогда клик его свернёт.
+            if (!device.hasObject(By.text("Тёмная тема"))) {
+                tapText("Настройки приложения")
+            }
             awaitObject(By.text("Тёмная тема"), "Раздел «Настройки приложения» не раскрылся")
             if (!device.hasObject(By.text("Автозапуск"))) {
                 ensureVisibleText("Поведение")
