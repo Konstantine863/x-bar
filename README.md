@@ -15,12 +15,53 @@ X-BAR connects to a provider panel (Marzban / Remnawave-style subscription URLs)
 - VLESS, VMess, Trojan, Shadowsocks (`ss://`) and SOCKS outbounds — parsed from subscription links and from panel-generated JSON.
 - Routing policies from the panel config: `Proxy` / `Direct` / `Block` rules, geosite/geoip tags, custom User-Agent, excluded routes and packet analysis.
 - Balancers and per-group load distribution exactly as the panel defines them; the app does not rewrite your routing.
-- Mux (TCP / XUDP / QUIC), TLS fragmenting, local DNS stub, DNS-over-HTTPS, DNS taken from the subscription.
 - `VpnService` foreground service, boot reconnect, per-app proxy list, LAN access toggle, SOCKS/HTTP inbounds for other apps.
+
+**All settings, section by section**
+
+*Интерфейс*
+- Тёмная тема; выбор темы (14 цветовых пресетов: фиолетовый, океан, лес, закат, полночь, кибер, пустыня, арктика, роза, уголь, лаванда, терракота, изумруд, сакура, графит, медь).
+- Размер шрифта: мелкий / обычный / крупный / очень крупный.
+- Цвет шрифта: на главной странице и отдельно в меню — «как в теме», белый, чёрный, серый, лиловый, голубой, зелёный, янтарный, розовый.
+- Фон приложения: градиент темы, акцентные цвета или своя картинка (затемнение, размытие на Android 12+).
+
+*Подписки*
+- Автообновление подписки и тайминг (из подписки / 15 минут / каждый час / 4 часа).
+- Сортировка провайдеров (без сортировки / по алфавиту / по пингу), сворачивание и закрепление провайдера.
+- Параметры, переданные провайдером (цвет, название, интервал, `hide-settings`, запрет дублей, OkHttp 4.x) — в отдельном блоке «Параметры приложения из подписки».
+
+*Проверка пинга*
+- Тип: через прокси `GET`, через прокси `HEAD`, TCP, ICMP; режим `Double` / `KeepAlive`; таймаут 5–15 с; URL для теста.
+- Пинг при открытии списка, при запуске приложения, при включении туннеля и после обновления подписки.
+- Отображение результата: время в мс или иконка; пинг в строке активной группы и кнопка «Пинг» там же.
+
+*Настройки туннеля*
+- Маршрутизация (правила Proxy / Direct / Block, User-Agent, добавление своих правил).
+- Прокси для выбранных приложений (выкл / вкл / обход), фрагментирование TLS, Mux (TCP / XUDP / QUIC).
+- Inbounds: порт SOCKS5, авторизация, HTTP-inbound для браузеров.
+- Настройки VPN: локальный DNS, DNS из конфига подписки, анализ пакетов, режим, резолвинг сервера, DNS IP/domain, исключённые маршруты.
+- Разрешить подключения из LAN, Xray TUN, мультиплексирование и TUN-режим в блоке «Соединение».
+
+*Уведомление*
+- Название подключения, скорость, переданные данные, длительность подключения, выходной IP.
+- Компактная строка уведомления (группа + скорость/трафик) и развёрнутый вид с кнопками «Отключить», «Переподключить», «Пинг».
+
+*Обновление*
+- Ручная проверка («Проверить»), автообновление при запуске (не чаще раза в 6 часов), предзагрузка обновлений.
+- Прогресс-бар загрузки, кнопки «Скачать» и «Установить», установка через системный установщик, удаление старых APK.
+
+*Резервная копия, помощник, сброс, логи*
+- Экспорт и импорт настроек и подписок в JSON.
+- Помощник: анализ блокировок по правилам и логам; офлайн-агент (Qwen2.5 0.5B / 1.5B / 3B), вопрос модели и «Разобрать последнюю ошибку».
+- Сброс настроек (подписки остаются) и полный сброс (удаляет подписки).
+- Логи: подробный режим, просмотр в реальном времени, путь к файлу, «Поделиться логом», «Очистить лог».
+
+*О приложении*
+- Версия приложения и Xray-core, HWID, модель устройства и версия Android; скрытый экран «Для разработчика» (показывать все функции подписки, сырые параметры, отключённых провайдеров, диагностика, `hide-settings`).
 
 **Subscriptions and providers**
 - Multiple providers, each with its own subscription URL, traffic bar and expiry date; drag to reorder, pin the active one, refresh on demand.
-- Group tree from the panel (Germany, Netherlands, Finland, Streaming, LTE, …) with one-tap node switching and per-group latency.
+- Group tree from the panel with one-tap node switching, per-group latency and node-level selection inside a group.
 - Small `JSON` button per node: view, copy or share the generated Xray config.
 - Hidden subscriptions (`hide-settings=1`) keep their nodes but hide panel tuning.
 - QR-code import for subscription links and full backup/restore of settings.
@@ -74,22 +115,12 @@ Release assets are debug-signed builds produced by `:app:assembleDebug`; the app
 
 ## Screenshots
 
-Interface mockups rendered with fictional demo data — provider **NebulaNet**, groups *Germany / Netherlands / Finland / Streaming / LTE*, nodes `edge-de-fra-1`, `edge-nl-ams-2`. No real provider names, domains or subscription URLs are shown.
+Два скриншота: главный экран (меню) и настройки. Файлы лежат в `docs/screenshots/` — замени их своими, имена менять не нужно.
 
-| Servers | Providers |
+| Меню | Настройки |
 |---|---|
-| <img src="docs/screenshots/main.png" width="300" alt="Servers: provider, groups, ping, connect button"> | <img src="docs/screenshots/providers.png" width="300" alt="Providers list with traffic bars and actions"> |
-| *Главный экран: подключение, пинг, группы провайдера* | *Провайдеры: трафик, обновление, порядок* |
-
-| Node config | Tunnel settings |
-|---|---|
-| <img src="docs/screenshots/node-config.png" width="300" alt="JSON config of the selected node"> | <img src="docs/screenshots/tunnel-settings.png" width="300" alt="Tunnel settings: routing, mux, fragmenting, DNS"> |
-| *Конфиг подключения: JSON узла, копирование и шаринг* | *Настройки туннеля: Маршрутизация, Mux, DNS* |
-
-| Quick Settings | Home-screen widget |
-|---|---|
-| <img src="docs/screenshots/quick-settings.png" width="300" alt="Quick Settings tile and connection notification"> | <img src="docs/screenshots/widget.png" width="300" alt="Home screen widget with speed and ping"> |
-| *Плитка быстрых настроек и уведомление о подключении* | *Виджет главного экрана: скорость, пинг, таймер* |
+| <img src="docs/screenshots/main.png" width="300" alt="Главный экран: подключение, группы, пинг"> | <img src="docs/screenshots/settings.png" width="300" alt="Настройки: интерфейс, туннель, обновление"> |
+| *Подключение, группы провайдера, пинг и кнопка «Пинг» в строке активной группы* | *Настройки: секции «Интерфейс», «Туннель», «Обновление»* |
 
 ## How it works
 
