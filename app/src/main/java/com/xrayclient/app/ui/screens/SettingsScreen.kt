@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,6 +62,7 @@ import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
 import com.xrayclient.app.util.BackupManager
+import com.xrayclient.app.util.openUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1150,6 +1152,16 @@ private fun SettingsContent(
                         )
                     }
                 }
+                Divider()
+                AboutLinkRow(
+                    title = stringResource(R.string.about_github),
+                    url = "https://github.com/Konstantine863/x-bar"
+                )
+                Divider()
+                AboutLinkRow(
+                    title = stringResource(R.string.about_releases),
+                    url = "https://github.com/Konstantine863/x-bar/releases/latest"
+                )
                 if (devMode && devMenuEnabled) {
                     Divider()
                     SettingsNavigateRow(
@@ -1459,6 +1471,34 @@ private fun categoryTitle(category: String): Int = when (category) {
 /** Тумблер показываем только для булевых значений (1/0/true/false/on/off). */
 private fun paramIsBooleanLike(raw: String): Boolean =
     raw.lowercase() in setOf("0", "1", "true", "false", "on", "off", "yes", "no")
+
+/** Строка-ссылка в блоке «О приложении»: открывает URL во внешнем браузере. */
+@Composable
+private fun AboutLinkRow(
+    title: String,
+    url: String
+) {
+    val context = LocalContext.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { openUrl(context, url) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            imageVector = Icons.Outlined.OpenInNew,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary
+        )
+    }
+}
 
 /** Строка-переход на вложенный экран; справа шеврон. */
 @Composable

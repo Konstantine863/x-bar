@@ -95,6 +95,8 @@
     <string name="ping_mode_direct_note">Без прокси, показывает задержку до сервера</string>
     <string name="section_about">О приложении</string>
     <string name="about_app">X-BAR</string>
+    <string name="about_github">Проект на GitHub</string>
+    <string name="about_releases">Релизы и обновления</string>
     <string name="app_version">Версия %1$s</string>
     <string name="unknown">неизвестно</string>
     <string name="add_server">Добавить сервер</string>
