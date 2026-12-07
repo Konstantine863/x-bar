@@ -997,9 +997,11 @@ class ProxyService : VpnService() {
         )
         // Строки «скорость / трафик / подключение / время» — каждая с новой строки.
         val lines = text.split('\n').filter { it.isNotBlank() }
+        // В свёрнутом виде — компактная строка: группа + скорость/трафик (без переносов).
+        val collapsed = collapsedNotificationText(text)
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(lines.firstOrNull() ?: text)
+            .setContentText(collapsed)
             .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
             .setSmallIcon(R.drawable.ic_tile_logo)
             .setContentIntent(pendingIntent)
@@ -1051,6 +1053,20 @@ class ProxyService : VpnService() {
         if (lines.traffic) parts += "Передано: ${trafficText()}"
         if (lines.duration && connectedAtMs > 0) parts += "Время: ${durationText()}"
         return if (parts.isEmpty()) getString(R.string.app_name) else parts.joinToString("\n")
+    }
+
+    /** Однострочный текст для свёрнутого уведомления: группа + скорость или трафик. */
+    private fun collapsedNotificationText(text: String): String {
+        val fallback = text.split('\n').firstOrNull { it.isNotBlank() } ?: text
+        val cfg = notifLines ?: return fallback
+        val group = connectionLabel()
+        return when {
+            cfg.speed && connectedAtMs > 0L ->
+                "$group · ↑${formatTraffic(speedUpBps.toLong())}/с ↓${formatTraffic(speedDownBps.toLong())}/с"
+            cfg.speed -> "Подключение: $group"
+            cfg.traffic -> "Подключение: $group · ${trafficText()}"
+            else -> fallback
+        }
     }
 
     /** Внешний IP берём через туннель: сразу после подключения и дальше раз в 5 минут. */

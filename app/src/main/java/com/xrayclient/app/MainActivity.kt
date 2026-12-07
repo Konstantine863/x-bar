@@ -49,6 +49,7 @@ import com.xrayclient.app.ui.theme.XrayClientTheme
 import com.xrayclient.app.ui.theme.LocalDefaultTextColor
 import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.ui.theme.backgroundStyleOf
+import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
 import kotlinx.coroutines.launch
 
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
             handleIntent(intent)
         }
         requestNotificationPermissionIfNeeded()
+        UpdateManager.checkOnStart(this)
         requestMaxRefreshRate()
         // MIUI/SystemUI кеширует привязку QS-плитки: после ребута или обновления
         // запись может «залипнуть» и onClick не приходит. Явный requestListeningState
@@ -165,6 +167,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        val installPath = intent?.getStringExtra(UpdateManager.EXTRA_INSTALL_PATH)
+        if (!installPath.isNullOrBlank()) {
+            AppLog.i(TAG, "[UI] handleIntent: установка обновления из уведомления")
+            UpdateManager.installDownloaded(this, java.io.File(installPath))
+            return
+        }
         val data: Uri = intent?.data ?: return
         val scheme = data.scheme?.lowercase() ?: return
         AppLog.d(TAG, "[UI] handleIntent: action=${intent.action}, scheme=$scheme, uri=${AppLog.maskUrl(data.toString())}")

@@ -2,4 +2,6 @@
 <paths>
     <!-- Только лог приложения: делится через ACTION_SEND в настройках. -->
     <files-path name="logs" path="logs/" />
+    <!-- Скачанный APK обновления отдаётся системному установщику. -->
+    <cache-path name="updates" path="updates/" />
 </paths>
