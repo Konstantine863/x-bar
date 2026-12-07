@@ -92,11 +92,11 @@ class SubscriptionManager(context: Context? = null) {
         private const val DEFAULT_TLS_PORT = 443
         private const val DEFAULT_SOCKS_PORT = 1080
         /**
-         * UA для запросов подписки. Панели Remnawave отдают конфиг только клиентам
-         * с префиксом `Happ/<версия>` — это формат протокола панели, а не бренд приложения;
-         * с другим UA они отдают заглушки 127.0.0.1 вместо узлов. Переопределяется в настройках.
+         * UA для запросов подписки. Панель BAR-COM отдаёт реальные узлы только
+         * «известным» клиентам; с префиксом `xray` приходит заглушка 127.0.0.1,
+         * с `Happ` — нормальный конфиг (проверено на панели провайдера).
          */
-        private const val USER_AGENT = "Happ/4.10.1"
+        private const val USER_AGENT = "Happ"
         private const val APP_VERSION_FALLBACK = "4.10.1"
         /** Адреса узлов-заглушек, которые панель отдаёт без HWID. */
         private val STUB_ADDRESSES = setOf("0.0.0.0", "127.0.0.1")

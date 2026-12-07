@@ -58,6 +58,7 @@ import com.xrayclient.app.ui.components.XrayBackground
 import com.xrayclient.app.ui.theme.BackgroundStyle
 import com.xrayclient.app.ui.theme.XrayTheme
 import com.xrayclient.app.ui.theme.ThemeManager
+import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
 import com.xrayclient.app.util.BackupManager
 import kotlinx.coroutines.Dispatchers
@@ -1155,6 +1156,92 @@ private fun SettingsContent(
                         title = stringResource(R.string.dev_section_title),
                         onClick = { navController.navigate("dev") }
                     )
+                }
+            }
+
+            SettingsSectionTitle(stringResource(R.string.section_update))
+            val updateState by UpdateManager.state.collectAsState()
+            var autoUpdate by remember { mutableStateOf(UpdateManager.isAutoCheckEnabled(context)) }
+            var updatePrefetch by remember { mutableStateOf(UpdateManager.isPrefetchEnabled(context)) }
+            SettingsCard {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    val status = when (updateState.phase) {
+                        UpdateManager.Phase.CHECKING -> stringResource(R.string.update_status_checking)
+                        UpdateManager.Phase.DOWNLOADING -> stringResource(R.string.update_status_downloading)
+                        UpdateManager.Phase.READY -> if (updateState.readyPath == null) {
+                            stringResource(R.string.update_status_available, updateState.version.orEmpty())
+                        } else {
+                            stringResource(R.string.update_status_ready, updateState.version.orEmpty())
+                        }
+                        UpdateManager.Phase.UP_TO_DATE -> stringResource(R.string.update_status_uptodate)
+                        UpdateManager.Phase.ERROR -> stringResource(
+                            R.string.update_status_error,
+                            updateState.error.orEmpty()
+                        )
+                        UpdateManager.Phase.IDLE -> stringResource(R.string.update_status_idle, versionName)
+                    }
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (updateState.busy) {
+                        Spacer(Modifier.height(10.dp))
+                        if (updateState.phase == UpdateManager.Phase.DOWNLOADING) {
+                            LinearProgressIndicator(
+                                progress = { updateState.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { UpdateManager.check(context) },
+                            enabled = !updateState.busy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(stringResource(R.string.update_check_now))
+                        }
+                        if (updateState.phase == UpdateManager.Phase.READY) {
+                            val readyPath = updateState.readyPath
+                            if (readyPath == null) {
+                                OutlinedButton(
+                                    onClick = { UpdateManager.downloadNow(context) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(stringResource(R.string.update_download))
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { UpdateManager.installDownloaded(context, java.io.File(readyPath)) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(stringResource(R.string.update_install))
+                                }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.update_auto_title),
+                    note = stringResource(R.string.update_auto_note),
+                    checked = autoUpdate
+                ) { checked ->
+                    autoUpdate = checked
+                    UpdateManager.setAutoCheckEnabled(context, checked)
+                }
+                Divider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.update_prefetch_title),
+                    note = stringResource(R.string.update_prefetch_note),
+                    checked = updatePrefetch
+                ) { checked ->
+                    updatePrefetch = checked
+                    UpdateManager.setPrefetchEnabled(context, checked)
                 }
             }
 
