@@ -47,7 +47,9 @@ data class SubscriptionMetadata(
     /** Сырые параметры управления приложением (app-management). */
     val params: Map<String, String> = emptyMap(),
     /** Конфиги xray по группам из JSON-подписки: в них есть balancers/burstObservatory. */
-    val rawConfigs: Map<String, String> = emptyMap()
+    val rawConfigs: Map<String, String> = emptyMap(),
+    /** Резервные адреса из заголовков fallback-url_2..N (грузит панель, не пользователь). */
+    val backupUrls: List<String> = emptyList()
 )
 
 /**
@@ -75,7 +77,8 @@ fun SubscriptionMetadata.toProvider(url: String, previous: Provider? = null): Pr
         disabledFeatures = previous?.disabledFeatures.orEmpty() - transmitted.keys,
         params = params,
         disabledParams = previous?.disabledParams.orEmpty() - params.keys,
-        rawConfigs = rawConfigs
+        rawConfigs = rawConfigs,
+        backupUrls = backupUrls
     )
 }
 
@@ -88,7 +91,12 @@ class SubscriptionManager(context: Context? = null) {
         private const val TIMEOUT_MS = 20_000
         private const val DEFAULT_TLS_PORT = 443
         private const val DEFAULT_SOCKS_PORT = 1080
-        private const val USER_AGENT = "XRAY/1.0"
+        /**
+         * UA для запросов подписки. Панели Remnawave отдают конфиг только клиентам
+         * с префиксом `Happ/<версия>` — это формат протокола панели, а не бренд приложения;
+         * с другим UA они отдают заглушки 127.0.0.1 вместо узлов. Переопределяется в настройках.
+         */
+        private const val USER_AGENT = "Happ/4.10.1"
         private const val APP_VERSION_FALLBACK = "4.10.1"
         /** Адреса узлов-заглушек, которые панель отдаёт без HWID. */
         private val STUB_ADDRESSES = setOf("0.0.0.0", "127.0.0.1")
@@ -744,7 +752,8 @@ class SubscriptionManager(context: Context? = null) {
         val showNodeList: Boolean? = null,
         val showProviderList: Boolean? = null,
         val showRuleList: Boolean? = null,
-        val params: Map<String, String> = emptyMap()
+        val params: Map<String, String> = emptyMap(),
+        val backupUrls: List<String> = emptyList()
     ) {
         fun over(base: RawMetadata) = RawMetadata(
             title = title ?: base.title,
@@ -763,7 +772,8 @@ class SubscriptionManager(context: Context? = null) {
             showNodeList = showNodeList ?: base.showNodeList,
             showProviderList = showProviderList ?: base.showProviderList,
             showRuleList = showRuleList ?: base.showRuleList,
-            params = base.params + params
+            params = base.params + params,
+            backupUrls = (backupUrls + base.backupUrls).distinct()
         )
 
         fun toMetadata() = SubscriptionMetadata(
@@ -791,7 +801,8 @@ class SubscriptionManager(context: Context? = null) {
                 bannerUrl?.let { put(Features.BANNER, it.isNotEmpty()) }
                 updateInterval?.let { put(Features.AUTO_UPDATE, it > 0) }
             },
-            params = params
+            params = params,
+            backupUrls = backupUrls
         )
     }
 
@@ -815,8 +826,21 @@ class SubscriptionManager(context: Context? = null) {
             showNodeList = headerValue(headers, "profile-show-node-list").asBoolOrNull(),
             showProviderList = headerValue(headers, "profile-show-provider-list").asBoolOrNull(),
             showRuleList = headerValue(headers, "profile-show-rule-list").asBoolOrNull(),
-            params = collectParams(headers) { name -> headerValue(headers, name) }
+            params = collectParams(headers) { name -> headerValue(headers, name) },
+            backupUrls = collectFallbackUrls { name -> headerValue(headers, name) }
         )
+    }
+
+    /** Резервные адреса панели: `fallback-url` и `fallback-url_2.._9` (варианты с дефисом — на всякий случай). */
+    private fun collectFallbackUrls(read: (String) -> String?): List<String> {
+        val result = LinkedHashSet<String>()
+        read("fallback-url")?.takeIf { it.isNotBlank() }?.let { result += it.trim() }
+        (2..9).forEach { index ->
+            listOf("fallback-url_$index", "fallback-url-$index", "fallback-url$index").forEach { key ->
+                read(key)?.takeIf { it.isNotBlank() }?.let { result += it.trim() }
+            }
+        }
+        return result.toList()
     }
 
     /** Собирает параметры управления приложением из заголовков (app-management). */
@@ -849,6 +873,7 @@ class SubscriptionManager(context: Context? = null) {
         var showProviderList: Boolean? = null
         var showRuleList: Boolean? = null
         val params = LinkedHashMap<String, String>()
+        val backupUrls = LinkedHashSet<String>()
 
         content.lineSequence().forEach { line ->
             val trimmed = line.trim()
@@ -879,6 +904,7 @@ class SubscriptionManager(context: Context? = null) {
                 "profile-show-node-list" -> showNodeList = value.asBoolOrNull()
                 "profile-show-provider-list" -> showProviderList = value.asBoolOrNull()
                 "profile-show-rule-list" -> showRuleList = value.asBoolOrNull()
+                else -> if (key.startsWith("fallback-url") && value.isNotEmpty()) backupUrls += value
             }
         }
 
@@ -899,7 +925,8 @@ class SubscriptionManager(context: Context? = null) {
             showNodeList = showNodeList,
             showProviderList = showProviderList,
             showRuleList = showRuleList,
-            params = params
+            params = params,
+            backupUrls = backupUrls.toList()
         )
     }
 
