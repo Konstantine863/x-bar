@@ -14,6 +14,9 @@ import com.xrayclient.app.MainActivity
 import com.xrayclient.app.R
 import com.xrayclient.app.util.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -25,26 +28,50 @@ import java.net.URL
 /**
  * Обновления из GitHub Releases.
  *
- * Раз в [CHECK_INTERVAL_MS] запрашивает последний релиз, сравнивает versionCode
- * с текущей сборкой, скачивает APK (в кэше держим только актуальный файл)
- * и показывает уведомление с кнопками «Установить сейчас» / «Позже».
+ * Проверка: при старте (если включено автообновление) и вручную из настроек.
+ * По умолчанию APK сразу скачивается (предзагрузка), прогресс виден в настройках,
+ * в кэше держим только актуальный файл, по готовности — уведомление с кнопками.
  */
 object UpdateManager {
 
     private const val TAG = "Update"
     private const val OWNER = "Konstantine863"
-    private const val REPO = "xray-client"
-    private const val APP_VERSION = "1.0.4"
-    private const val APP_VERSION_CODE = 10_004
+    private const val REPO = "x-bar"
+    private const val APP_VERSION = "1.0.5"
+    private const val APP_VERSION_CODE = 10_005
     private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private const val PREFS = "update_prefs"
     private const val KEY_LAST_CHECK = "last_check"
+    private const val KEY_AUTO_CHECK = "auto_check"
+    private const val KEY_PREFETCH = "prefetch"
     private const val CHANNEL_ID = "updates_channel"
     private const val NOTIFICATION_ID = 4101
     private const val UPDATE_DIR = "updates"
-    private const val APK_NAME = "xray-client-latest.apk"
+    private const val APK_NAME = "x-bar-latest.apk"
 
     const val EXTRA_INSTALL_PATH = "extra_install_path"
+
+    /** Фаза обновления для UI настроек. */
+    enum class Phase { IDLE, CHECKING, DOWNLOADING, READY, UP_TO_DATE, ERROR }
+
+    /**
+     * @param progress 0..1 при [Phase.DOWNLOADING]; при неизвестном размере — 0 до конца.
+     * @param readyPath скачанный APK; null — версия найдена, но предзагрузка выключена.
+     */
+    data class State(
+        val phase: Phase = Phase.IDLE,
+        val version: String? = null,
+        val progress: Float = 0f,
+        val readyPath: String? = null,
+        val error: String? = null,
+    ) {
+        val busy: Boolean get() = phase == Phase.CHECKING || phase == Phase.DOWNLOADING
+    }
+
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    private var lastRelease: Release? = null
 
     private data class Release(
         val tag: String,
@@ -52,7 +79,23 @@ object UpdateManager {
         val apkUrl: String,
     )
 
-    /** Запускается при старте приложения: не чаще раза в 6 часов. */
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun isAutoCheckEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_CHECK, true)
+
+    fun setAutoCheckEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_CHECK, enabled).apply()
+    }
+
+    fun isPrefetchEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PREFETCH, true)
+
+    fun setPrefetchEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PREFETCH, enabled).apply()
+    }
+
+    /** Запускается при старте приложения: не чаще раза в 6 часов, если автообновление включено. */
     fun checkOnStart(context: Context) {
         val dir = File(context.cacheDir, UPDATE_DIR)
         cleanup(context, File(dir, APK_NAME).takeIf { it.exists() })
@@ -60,34 +103,82 @@ object UpdateManager {
             AppLog.d(TAG, "обновления: репозиторий не настроен, проверка пропущена")
             return
         }
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val last = prefs.getLong(KEY_LAST_CHECK, 0L)
+        if (!isAutoCheckEnabled(context)) {
+            AppLog.d(TAG, "обновления: автообновление выключено")
+            return
+        }
+        val p = prefs(context)
+        val last = p.getLong(KEY_LAST_CHECK, 0L)
         if (System.currentTimeMillis() - last < CHECK_INTERVAL_MS) {
             AppLog.d(TAG, "обновления: недавно проверяли, пропускаем")
             return
         }
-        prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
-        checkNow(context)
+        p.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
+        check(context)
     }
 
-    /** Проверить обновления немедленно, без проверки интервала. */
-    fun checkNow(context: Context) {
+    /** Ручная проверка: без интервала, с предзагрузкой по настройке. */
+    fun check(context: Context) {
+        if (_state.value.busy) return
+        _state.value = State(phase = Phase.CHECKING)
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { checkAndNotify(context) }
-                .onFailure { AppLog.e(TAG, "обновления: ошибка проверки", it) }
+                .onFailure {
+                    AppLog.e(TAG, "обновления: ошибка проверки", it)
+                    _state.value = State(phase = Phase.ERROR, error = it.message)
+                }
         }
     }
 
     suspend fun checkAndNotify(context: Context) {
-        val release = fetchLatest() ?: return
+        val release = fetchLatest()
+        if (release == null) {
+            _state.value = State(phase = Phase.ERROR, error = "нет связи с GitHub")
+            return
+        }
+        lastRelease = release
         AppLog.d(TAG, "обновления: последняя версия ${release.tag} (код ${release.versionCode})")
         if (release.versionCode <= APP_VERSION_CODE) {
             AppLog.d(TAG, "обновления: установлена актуальная версия")
             cleanup(context, null)
+            _state.value = State(phase = Phase.UP_TO_DATE, version = APP_VERSION)
             return
         }
-        val file = download(context, release) ?: return
+        if (!isPrefetchEnabled(context)) {
+            _state.value = State(phase = Phase.READY, version = release.tag)
+            notifyAvailable(context, release, null)
+            return
+        }
+        downloadRelease(context, release)
+    }
+
+    /** Скачать уже найденное обновление (если предзагрузка выключена). */
+    fun downloadNow(context: Context) {
+        val release = lastRelease ?: run {
+            check(context)
+            return
+        }
+        if (_state.value.busy) return
+        _state.value = State(phase = Phase.DOWNLOADING, version = release.tag, progress = 0f)
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { downloadRelease(context, release) }
+                .onFailure {
+                    AppLog.e(TAG, "обновления: ошибка загрузки", it)
+                    _state.value = State(phase = Phase.ERROR, version = release.tag, error = it.message)
+                }
+        }
+    }
+
+    private suspend fun downloadRelease(context: Context, release: Release) {
+        _state.value = State(phase = Phase.DOWNLOADING, version = release.tag, progress = 0f)
+        val file = download(context, release) { percent ->
+            _state.value = State(phase = Phase.DOWNLOADING, version = release.tag, progress = percent)
+        } ?: run {
+            _state.value = State(phase = Phase.ERROR, version = release.tag, error = "загрузка не удалась")
+            return
+        }
         cleanup(context, file)
+        _state.value = State(phase = Phase.READY, version = release.tag, progress = 1f, readyPath = file.absolutePath)
         notifyAvailable(context, release, file)
     }
 
@@ -163,7 +254,11 @@ object UpdateManager {
         Release(tag = tag, versionCode = versionCodeOf(tag), apkUrl = apkUrl)
     }
 
-    private suspend fun download(context: Context, release: Release): File? = withContext(Dispatchers.IO) {
+    private suspend fun download(
+        context: Context,
+        release: Release,
+        onProgress: (Float) -> Unit,
+    ): File? = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, UPDATE_DIR).apply { mkdirs() }
         val target = File(dir, APK_NAME)
         val tmp = File(dir, "$APK_NAME.part")
@@ -172,12 +267,23 @@ object UpdateManager {
                 connectTimeout = 20_000
                 readTimeout = 60_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "XRAY-client/$APP_VERSION")
+                setRequestProperty("User-Agent", "X-BAR/$APP_VERSION")
             }
             try {
                 if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+                val total = conn.contentLengthLong.takeIf { it > 0 }
+                var read = 0L
                 conn.inputStream.use { input ->
-                    tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                    tmp.outputStream().use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n <= 0) break
+                            out.write(buffer, 0, n)
+                            read += n
+                            if (total != null) onProgress((read.toFloat() / total).coerceIn(0f, 1f))
+                        }
+                    }
                 }
             } finally {
                 conn.disconnect()
@@ -191,7 +297,7 @@ object UpdateManager {
         }.getOrNull()
     }
 
-    private fun notifyAvailable(context: Context, release: Release, apk: File) {
+    private fun notifyAvailable(context: Context, release: Release, apk: File?) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -199,36 +305,37 @@ object UpdateManager {
                     CHANNEL_ID,
                     "Обновления приложения",
                     NotificationManager.IMPORTANCE_HIGH,
-                ).apply { description = "Новые версии XRAY client" }
+                ).apply { description = "Новые версии X-BAR" }
             )
         }
-        val installIntent = Intent(context, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(EXTRA_INSTALL_PATH, apk.absolutePath)
-        }
-        val installPending = PendingIntent.getActivity(
-            context,
-            1,
-            installIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         val later = PendingIntent.getActivity(
             context,
             2,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(context.getString(R.string.update_title))
             .setContentText(context.getString(R.string.update_text, release.tag))
             .setStyle(NotificationCompat.BigTextStyle().bigText(context.getString(R.string.update_text, release.tag)))
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .addAction(0, context.getString(R.string.update_install_now), installPending)
             .addAction(0, context.getString(R.string.update_later), later)
-            .build()
-        runCatching { manager.notify(NOTIFICATION_ID, notification) }
+        if (apk != null) {
+            val installIntent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_INSTALL_PATH, apk.absolutePath)
+            }
+            val installPending = PendingIntent.getActivity(
+                context,
+                1,
+                installIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, context.getString(R.string.update_install_now), installPending)
+        }
+        runCatching { manager.notify(NOTIFICATION_ID, builder.build()) }
     }
 
     private fun versionCodeOf(tag: String): Int {
@@ -246,7 +353,7 @@ object UpdateManager {
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "XRAY-client/$APP_VERSION")
+                setRequestProperty("User-Agent", "X-BAR/$APP_VERSION")
             }
             if (conn.responseCode !in 200..299) {
                 AppLog.e(TAG, "обновления: GitHub вернул HTTP ${conn.responseCode}")

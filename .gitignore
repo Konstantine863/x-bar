@@ -1,4 +1,4 @@
-# Build artifacts
+﻿# Build artifacts
 build/
 app/build/
 .gradle/
@@ -42,6 +42,7 @@ app/libs/*.jar
 
 # Release artifacts are uploaded as GitHub release assets, not committed
 dist/*.apk
+dist/*.idsig
 
 # OS noise
 .DS_Store

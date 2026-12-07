@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">XRAY client</string>
+    <string name="app_name">X-BAR</string>
     <string name="server_list_title">Серверы</string>
     <string name="connection_screen_title">Подключение</string>
     <string name="settings_title">Настройки</string>
@@ -538,7 +538,24 @@
     <string name="notif_line_ip">Выходной IP</string>
     <string name="notif_line_ip_note">Показывать внешний адрес в уведомлении</string>
     <string name="notif_ip_value">IP: %1$s</string>
-    <string name="tile_open_app">Открыть BAR-COM</string>
+    <string name="tile_open_app">Открыть X-BAR</string>
+
+    <!-- Обновления -->
+    <string name="section_update">Обновление</string>
+    <string name="update_status_idle">Установлена версия %1$s</string>
+    <string name="update_status_checking">Проверяю обновления…</string>
+    <string name="update_status_downloading">Скачиваю обновление…</string>
+    <string name="update_status_available">Доступна версия %1$s</string>
+    <string name="update_status_ready">Версия %1$s скачана, готова к установке</string>
+    <string name="update_status_uptodate">Обновлений нет</string>
+    <string name="update_status_error">Ошибка: %1$s</string>
+    <string name="update_check_now">Проверить</string>
+    <string name="update_download">Скачать</string>
+    <string name="update_install">Установить</string>
+    <string name="update_auto_title">Автообновление</string>
+    <string name="update_auto_note">Проверять обновления при запуске (не чаще раза в 6 часов)</string>
+    <string name="update_prefetch_title">Предзагрузка обновлений</string>
+    <string name="update_prefetch_note">Скачивать новую версию сразу после проверки</string>
 </resources>
 
 
