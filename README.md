@@ -186,12 +186,3 @@ No update traffic is sent when the app runs on a build whose update endpoint is 
 ## Disclaimer
 
 X-BAR is a client — it does not provide servers, subscriptions or access. Use it only with providers and networks you are allowed to use, and follow the laws of your jurisdiction.
-
-## Поддержать проект
-
-Банковская карта: `2200 0000 0000 0000` (получатель — «Пример»)
-
-- Bitcoin (BTC): `bc1qexample0000000000000000000000000000`
-- USDT, сеть TRC20: `TExample000000000000000000000000000`
-
-*Адреса приведены для примера — замените на свои перед публикацией.*
