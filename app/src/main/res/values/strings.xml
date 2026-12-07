@@ -516,6 +516,9 @@
     <string name="notif_action_disconnect">Отключить</string>
     <string name="notif_action_reconnect">Переподключить</string>
     <string name="notif_action_ping">Пинг</string>
+    <string name="notif_title_connected">Подключено</string>
+    <string name="notif_title_disconnected">Отключено</string>
+    <string name="notif_title_connecting">Подключение…</string>
     <string name="notif_ping_result">Пинг: %1$s</string>
     <string name="notif_ping_failed">Пинг: нет ответа</string>
     <string name="notif_no_saved_server">Нет сохранённого сервера</string>
