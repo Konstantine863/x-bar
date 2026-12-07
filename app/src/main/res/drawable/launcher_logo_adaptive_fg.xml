@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive foreground viewport is 72dp inside the 108dp layer; inset the
+     432px full-bleed circle by 18dp (16.667%) so it maps 1:1 onto the visible
+     icon: the logo circle fills the icon edge to edge, no background margin. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/launcher_logo_fg"
+    android:inset="16.667%" />
