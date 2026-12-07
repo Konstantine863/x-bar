@@ -1,0 +1,146 @@
+# XRAY client
+
+Android VPN client built around [Xray-core](https://github.com/XTLS/Xray-core) — proxy outbounds for **VLESS**, **VMess**, **Trojan** and **Shadowsocks**, driven by panel subscriptions instead of hand-written configs.
+
+![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white)
+![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4)
+![Version](https://img.shields.io/badge/version-1.0.1-A78BFA)
+
+XRAY client connects to a provider panel (Marzban / Remnawave-style subscription URLs), shows the node groups the panel exposes, and runs the selected outbound through Xray-core with `VpnService` + a SOCKS inbound. Traffic limits, provider ordering, group pinning and the JSON view of the generated config all live in one dark-purple UI. No account database, no telemetry, no analytics SDKs.
+
+## Features
+
+**Tunnelling**
+- VLESS, VMess, Trojan, Shadowsocks (`ss://`) and SOCKS outbounds — parsed from subscription links and from panel-generated JSON.
+- Routing policies from the panel config: `Proxy` / `Direct` / `Block` rules, geosite/geoip tags, custom User-Agent, excluded routes and packet analysis.
+- Balancers and per-group load distribution exactly as the panel defines them; the app does not rewrite your routing.
+- Mux (TCP / XUDP / QUIC), TLS fragmenting, local DNS stub, DNS-over-HTTPS, DNS taken from the subscription.
+- `VpnService` foreground service, boot reconnect, per-app proxy list, LAN access toggle, SOCKS/HTTP inbounds for other apps.
+
+**Subscriptions and providers**
+- Multiple providers, each with its own subscription URL, traffic bar and expiry date; drag to reorder, pin the active one, refresh on demand.
+- Group tree from the panel (Germany, Netherlands, Finland, Streaming, LTE, …) with one-tap node switching and per-group latency.
+- Small `JSON` button per node: view, copy or share the generated Xray config.
+- Hidden subscriptions (`hide-settings=1`) keep their nodes but hide panel tuning.
+- QR-code import for subscription links and full backup/restore of settings.
+
+**Everyday use**
+- Quick Settings tile and a home-screen widget with on/off state, session timer, speed and latency.
+- Logs screen, traffic counters from the panel's `Subscription-Userinfo`, connection timer.
+- Themes, animated starfield background, offline assistant for routing rules.
+
+## Requirements
+
+| | |
+|---|---|
+| Android | 8.0 (API 24) or newer |
+| ABI | `arm64-v8a`, `x86_64` |
+| JDK | 24 (project sets `JavaVersion.VERSION_24`) |
+| SDK | Android SDK Platform 35, Build-Tools 35 |
+| Gradle | 9.6.0 via the bundled wrapper |
+
+## Build
+
+```bash
+git clone https://github.com/Konstantine863/xray-client.git
+cd xray-client
+
+# Linux / macOS
+./gradlew :app:assembleDebug
+
+# Windows
+gradlew.bat :app:assembleDebug
+```
+
+The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk`. For a release build use `:app:assembleRelease` and supply your own signing config.
+
+The repository ships the prebuilt native pieces the app links against, so no extra setup is needed:
+
+- `app/libs/libv2ray.aar` — Xray-core Android wrapper;
+- `app/libs/hevtunnel-1.0.1.aar` — HEV tunnel helper;
+- `app/src/main/jniLibs/arm64-v8a/*.so` — on-device assistant runtime.
+
+## Install
+
+1. Open the [Releases](https://github.com/Konstantine863/xray-client/releases/latest) page.
+2. Download the latest `XRAY-client-*.apk` (`1.0.1` at the time of writing).
+3. Allow installation from unknown sources for your browser/file manager when prompted.
+4. Launch the app and confirm the Android VPN permission request.
+
+Release assets are debug-signed builds produced by `:app:assembleDebug`; the app checks for newer releases against this repository (see [Update check](#update-check)).
+
+`1.0.0` used the application id `com.happ.replika`; since `1.0.1` the id is `com.xrayclient.app`. Android treats them as two different applications, so `1.0.1` installs alongside `1.0.0` instead of upgrading it — uninstall the old build once you no longer need it.
+
+## Screenshots
+
+Interface mockups rendered with fictional demo data — provider **NebulaNet**, groups *Germany / Netherlands / Finland / Streaming / LTE*, nodes `edge-de-fra-1`, `edge-nl-ams-2`. No real provider names, domains or subscription URLs are shown.
+
+| Servers | Providers |
+|---|---|
+| <img src="docs/screenshots/main.png" width="300" alt="Servers: provider, groups, ping, connect button"> | <img src="docs/screenshots/providers.png" width="300" alt="Providers list with traffic bars and actions"> |
+| *Главный экран: подключение, пинг, группы провайдера* | *Провайдеры: трафик, обновление, порядок* |
+
+| Node config | Tunnel settings |
+|---|---|
+| <img src="docs/screenshots/node-config.png" width="300" alt="JSON config of the selected node"> | <img src="docs/screenshots/tunnel-settings.png" width="300" alt="Tunnel settings: routing, mux, fragmenting, DNS"> |
+| *Конфиг подключения: JSON узла, копирование и шаринг* | *Настройки туннеля: Маршрутизация, Mux, DNS* |
+
+| Quick Settings | Home-screen widget |
+|---|---|
+| <img src="docs/screenshots/quick-settings.png" width="300" alt="Quick Settings tile and connection notification"> | <img src="docs/screenshots/widget.png" width="300" alt="Home screen widget with speed and ping"> |
+| *Плитка быстрых настроек и уведомление о подключении* | *Виджет главного экрана: скорость, пинг, таймер* |
+
+## How it works
+
+```
+subscription URL ──► SubscriptionManager ──► providers / groups / nodes
+                                    │
+                                    ▼
+                         XrayCore builds config JSON
+                                    │
+                                    ▼
+                VpnService + tun2socks ──► Xray-core (libv2ray)
+```
+
+- The panel returns the subscription payload (`Subscription-Userinfo` plus node links or a generated Xray JSON).
+- `SubscriptionManager` parses links into `Server`/`Provider` models and keeps the panel order (balancers, group tags, hidden settings).
+- On connect, `XrayCore` assembles the outbound config for the selected node, starts the VPN interface and hands traffic to Xray-core through a local SOCKS inbound.
+- `ProxyService` owns the foreground notification, counters and failover; the Quick Settings tile and widget talk to the same service.
+
+## Project structure
+
+```
+app/src/main/java/com/xrayclient/app/
+├── core/        XrayCore, XrayEngine, ping, geo assets, on-device assistant
+├── data/        DataStoreManager, SubscriptionManager
+├── model/       Server, Provider, Managed entities
+├── service/     ProxyService (VpnService), tile, boot receiver, tunnel helpers
+├── ui/          Compose screens, theme, components
+├── update/      GitHub Releases updater
+└── util/        logging, networking, permissions, backup
+```
+
+## Releases
+
+| Version | Asset | Notes |
+|---|---|---|
+| [v1.0.1](https://github.com/Konstantine863/xray-client/releases/tag/v1.0.1) | [`XRAY-client-1.0.1.apk`](https://github.com/Konstantine863/xray-client/releases/download/v1.0.1/XRAY-client-1.0.1.apk) | Package renamed to `com.xrayclient.app`; installs as a new application and cannot update `1.0.0` in place. |
+| [v1.0.0](https://github.com/Konstantine863/xray-client/releases/tag/v1.0.0) | [`XRAY-client-1.0.0.apk`](https://github.com/Konstantine863/xray-client/releases/download/v1.0.0/XRAY-client-1.0.0.apk) | First public build: VLESS/VMess/Trojan/Shadowsocks subscriptions, providers, tunnel settings, Quick Settings tile and widget. |
+
+Release APKs are attached to GitHub releases; the repository itself does not track binaries. Tags follow `vMAJOR.MINOR.PATCH`; the in-app updater turns the tag into a version code (`major * 10000 + minor * 100 + patch`).
+
+## Update check
+
+`UpdateManager` (in `app/src/main/java/com/xrayclient/app/update/`) checks this repository's latest release:
+
+- `GET https://api.github.com/repos/Konstantine863/xray-client/releases/latest` — at most once per 6 hours and on app start;
+- the release tag is converted to a version code (`major * 10000 + minor * 100 + patch`) and compared with the installed `BuildConfig.VERSION_CODE`;
+- if the release is newer, the first `.apk` asset is downloaded to the app cache and a high-priority notification offers **Install now** / **Later**;
+- installing requires the "install unknown apps" permission for XRAY client, and the downloaded APK must be signed with the same key as the installed build.
+
+No update traffic is sent when the app runs on a build whose update endpoint is not configured (forks).
+
+## Disclaimer
+
+XRAY client is a client — it does not provide servers, subscriptions or access. Use it only with providers and networks you are allowed to use, and follow the laws of your jurisdiction.
