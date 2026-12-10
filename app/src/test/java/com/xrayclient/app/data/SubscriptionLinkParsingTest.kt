@@ -150,7 +150,7 @@ class SubscriptionLinkParsingTest {
         assertEquals("h.example.com", server.address)
         assertEquals(8443, server.port)
         assertEquals("s3cret", server.password)
-        assertEquals("h2", server.network)
+        assertEquals("hysteria", server.network)
         assertEquals("tls", server.tls)
         assertEquals("cdn.example.com", server.sni)
         assertTrue(server.allowInsecure)
