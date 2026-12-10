@@ -155,6 +155,7 @@ object UpdateManager {
         AppLog.d(TAG, "обновления: последняя версия ${release.tag} (код ${release.versionCode})")
         if (!isNewer(release.tag)) {
             AppLog.d(TAG, "обновления: установлена актуальная версия")
+            cancelNotification(context)
             cleanup(context, null)
             _state.value = State(phase = Phase.UP_TO_DATE, version = APP_VERSION)
             return
@@ -209,6 +210,20 @@ object UpdateManager {
             AppLog.e(TAG, "установка: файл не найден ${file.absolutePath}")
             return
         }
+        // В кэше мог остаться APK прошлого релиза (скачан до выхода нового). Ставить его
+        // нельзя: система откажет в даунгрейде, а пользователь увидит старую версию.
+        val archiveCode = archiveVersionCode(context, file)
+        if (isStaleArchive(archiveCode, BuildConfig.VERSION_CODE)) {
+            AppLog.w(
+                TAG,
+                "установка: скачанный APK (код $archiveCode) не новее установленного " +
+                    "${BuildConfig.VERSION_CODE}, файл удалён — проверяю обновления заново",
+            )
+            file.delete()
+            _state.value = State()
+            check(context)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
@@ -233,6 +248,23 @@ object UpdateManager {
             context.startActivity(intent)
         }.onFailure { AppLog.e(TAG, "установка: не удалось открыть APK", it) }
     }
+
+    /** Код версии из APK-файла; 0 — файл не читается как пакет. */
+    private fun archiveVersionCode(context: Context, file: File): Int {
+        val info = runCatching {
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+        }.getOrNull() ?: return 0
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode.toInt()
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode
+        }
+    }
+
+    /** Скачанный APK не новее установленного: ставить его бессмысленно (система откажет). */
+    internal fun isStaleArchive(archiveCode: Int, installedCode: Int): Boolean =
+        archiveCode in 1..installedCode
 
     /** В кэше обновлений держим только [keep] (актуальный APK); прочие APK и .part удаляем. */
     fun cleanup(context: Context, keep: File?) {
@@ -332,6 +364,11 @@ object UpdateManager {
             tmp.delete()
             AppLog.e(TAG, "обновления: не удалось скачать APK", it)
         }.getOrNull()
+    }
+
+    /** Убирает оставшееся уведомление «доступна версия», когда обновляться уже некуда. */
+    private fun cancelNotification(context: Context) {
+        context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
     }
 
     private fun notifyAvailable(context: Context, release: Release, apk: File?) {

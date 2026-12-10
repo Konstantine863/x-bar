@@ -42,6 +42,17 @@ class UpdateManagerExtraTest {
         assertTrue(UpdateManager.isNewer("v0.0.1", "v0.0.0"))
     }
 
+    // ---------- устаревший скачанный APK ----------
+
+    @Test
+    fun `isStaleArchive rejects older or equal cached apk`() {
+        assertTrue(UpdateManager.isStaleArchive(9, 10))
+        assertTrue(UpdateManager.isStaleArchive(10, 10))
+        assertFalse(UpdateManager.isStaleArchive(11, 10))
+        // Нечитаемый файл (код 0) не считаем устаревшим: пусть решит установщик.
+        assertFalse(UpdateManager.isStaleArchive(0, 10))
+    }
+
     // ---------- parseRelease ----------
 
     private val releaseJson = """
