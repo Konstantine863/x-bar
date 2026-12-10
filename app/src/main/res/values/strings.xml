@@ -494,7 +494,7 @@
     <string name="dev_ui_overrides">Переопределения интерфейса</string>
     <string name="dev_menu_enabled">Показывать меню разработчика</string>
     <string name="dev_menu_section">Меню</string>
-    <string name="dev_menu_hidden">Меню скрыто. Верните его 10 нажатиями на «О приложении» и кодом.</string>
+    <string name="dev_menu_hidden">Меню скрыто, переопределения сброшены. Верните его 10 нажатиями на «О приложении» и кодом.</string>
     <string name="dev_show_all_features">Показывать все функции подписки</string>
     <string name="dev_show_raw_params">Показывать сырые параметры</string>
     <string name="dev_show_disabled_providers">Показывать отключённых провайдеров</string>
