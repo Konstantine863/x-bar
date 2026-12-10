@@ -120,10 +120,6 @@ Every push to `main` and every pull request runs the [`ci.yml`](.github/workflow
 3. Allow installation from unknown sources for your browser/file manager when prompted.
 4. Launch the app and confirm the Android VPN permission request.
 
-Release assets are debug-signed builds produced by `:app:assembleDebug`; the app checks for newer releases against this repository (see [Update check](#update-check)).
-
-`1.0.0` shipped with a different application id (legacy, from the original prototype); since `1.0.1` the id is `com.xrayclient.app`. Android treats them as two different applications, so `1.0.1` installs alongside `1.0.0` instead of upgrading it — uninstall the old build once you no longer need it.
-
 ## Screenshots
 
 Два скриншота: главный экран (меню) и настройки. Файлы лежат в `docs/screenshots/` — замени их своими, имена менять не нужно.
