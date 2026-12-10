@@ -54,6 +54,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.xrayclient.app.ui.theme.LocalDefaultTextColor
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -257,7 +259,7 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         servers = dataStoreManager.loadServers()
         lastServerId = dataStoreManager.loadLastServerId()
         // subscriptions-collapse: подписка просит держать провайдеров свёрнутыми,
-        // РµСЃР»Рё СЏРІРЅРѕ РЅРµ РїРµСЂРµРґР°РЅ subscriptions-expand-now. РРЅР°С‡Рµ вЂ” РІС‹Р±РѕСЂ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ РІ РЅР°СЃС‚СЂРѕР№РєР°С….
+        // если явно не передан subscriptions-expand-now. Иначе — выбор пользователя в настройках.
         val fromSub = loaded.mapNotNull {
             if (it.isParamEnabled(Managed.SUBSCRIPTIONS_COLLAPSE)) it.paramBool(Managed.SUBSCRIPTIONS_COLLAPSE) else null
         }.firstOrNull()
@@ -2006,7 +2008,7 @@ private fun ProviderGroupRow(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "вЂє",
+                    text = "›",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (isActive) scheme.primary else scheme.primary.copy(alpha = 0.85f)
@@ -2133,67 +2135,83 @@ private fun JsonConfigDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    AlertDialog(
+    // Свой Dialog, а не AlertDialog: платформенная ширина (~280dp) не вмещает три подписи
+    // в строку (кнопки переносятся, «Поделиться» рвётся на две строки) и обрезает
+    // моноширинные строки конфига.
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(stringResource(R.string.json_config_title))
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.94f),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            tonalElevation = 6.dp
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = stringResource(R.string.json_config_title),
+                    style = MaterialTheme.typography.headlineSmall
+                )
                 Text(
                     text = stringResource(R.string.json_config_subtitle, title, nodeCount, text.length),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        },
-        text = {
-            val preview = remember(text) {
-                if (text.length <= 40_000) text else text.take(40_000) + "\n… (показано начало)"
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp)
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text(
-                        text = preview,
-                        softWrap = false,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    Box(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = text,
+                            softWrap = false,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            )
                         )
-                    )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.close), maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = {
+                            context.getSystemService(android.content.ClipboardManager::class.java)
+                                ?.setPrimaryClip(android.content.ClipData.newPlainText("xray", text))
+                            Toast.makeText(context, R.string.json_copied, Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text(stringResource(R.string.json_copy), maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            context.startActivity(Intent.createChooser(intent, null))
+                        }
+                    ) {
+                        Text(stringResource(R.string.json_share), maxLines = 1, softWrap = false)
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
-        },
-        dismissButton = {
-            Row {
-                TextButton(
-                    onClick = {
-                        context.getSystemService(android.content.ClipboardManager::class.java)
-                            ?.setPrimaryClip(android.content.ClipData.newPlainText("xray", text))
-                        Toast.makeText(context, R.string.json_copied, Toast.LENGTH_SHORT).show()
-                    }
-                ) { Text(stringResource(R.string.json_copy)) }
-                TextButton(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, text)
-                        }
-                        context.startActivity(Intent.createChooser(intent, null))
-                    }
-                ) { Text(stringResource(R.string.json_share)) }
-            }
         }
-    )
+    }
 }
 
 /** Значения вида `base64:...` из подписки декодируем, остальное отдаём как есть. */
@@ -2224,7 +2242,7 @@ internal fun announceLines(raw: String): List<String> {
         .fold(mutableListOf<String>()) { acc, line ->
             // Эмодзи-разделитель мог остаться отдельной строкой — приклеиваем к следующей.
             val prev = acc.lastOrNull()
-            if (prev != null && (prev == "рџ’Ћ" || prev.endsWith(" рџ’Ћ"))) {
+            if (prev != null && (prev == "💎" || prev.endsWith(" 💎"))) {
                 acc[acc.lastIndex] = "$prev $line"
             } else {
                 acc.add(line)

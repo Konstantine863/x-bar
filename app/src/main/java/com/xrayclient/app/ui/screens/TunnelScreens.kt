@@ -337,7 +337,7 @@ fun MuxScreen(onBack: () -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------- РџСЂРѕРєСЃРё РґР»СЏ РїСЂРёР»РѕР¶РµРЅРёР№
+// ---------------------------------------------------------------- Прокси для приложений
 
 private data class AppEntry(
     val pkg: String,
@@ -525,7 +525,7 @@ private fun AppRow(app: AppEntry, checked: Boolean, enabled: Boolean, onToggle: 
     }
 }
 
-// ---------------------------------------------------------------- РњР°СЂС€СЂСѓС‚РёР·Р°С†РёСЏ
+// ---------------------------------------------------------------- Маршрутизация
 
 private data class RuleInfo(val tag: String, val target: String)
 
@@ -647,7 +647,7 @@ private fun parseRulesFromJson(raw: String): List<RuleInfo>? {
     return result
 }
 
-// ---------------------------------------------------------------- РѕР±С‰РёРµ СЌР»РµРјРµРЅС‚С‹
+// ---------------------------------------------------------------- общие элементы
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
