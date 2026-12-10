@@ -13,8 +13,8 @@ android {
         applicationId = "com.xrayclient.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 9
+        versionName = "1.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -47,7 +47,13 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 
-    // llama.cpp РёСЃРїРѕР»РЅСЏРµС‚СЃСЏ РёР· nativeLibraryDir вЂ” Р±РёР±Р»РёРѕС‚РµРєРё РґРѕР»Р¶РЅС‹ Р»РµР¶Р°С‚СЊ РЅР° РґРёСЃРєРµ.
+    // Детектор InvalidFragmentVersionForActivityResult ложный для этого приложения:
+    // Fragment не используется, ActivityResult приходит из Compose.
+    lint {
+        disable += "InvalidFragmentVersionForActivityResult"
+    }
+
+    // llama.cpp исполняется из nativeLibraryDir — библиотеки должны лежать на диске.
     packaging {
         jniLibs {
             useLegacyPackaging = true
