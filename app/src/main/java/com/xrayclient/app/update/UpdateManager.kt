@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
+import com.xrayclient.app.BuildConfig
 import com.xrayclient.app.MainActivity
 import com.xrayclient.app.R
 import com.xrayclient.app.util.AppLog
@@ -42,8 +43,10 @@ object UpdateManager {
     private const val TAG = "Update"
     private const val OWNER = "Konstantine863"
     private const val REPO = "x-bar"
-    private const val APP_VERSION = "1.0.5"
-    private const val APP_VERSION_CODE = 10_005
+    // Версия берётся из сборки — единственный источник правды, чтобы сравнение
+    // с тегом релиза не расходилось с тем, что показано в «О приложении».
+    private val APP_VERSION: String = BuildConfig.VERSION_NAME
+    private val APP_VERSION_CODE: Int = BuildConfig.VERSION_CODE
     private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private const val PREFS = "update_prefs"
     private const val KEY_LAST_CHECK = "last_check"
@@ -136,9 +139,16 @@ object UpdateManager {
     }
 
     suspend fun checkAndNotify(context: Context) {
-        val release = fetchLatest()
+        val (tag, release) = fetchLatest()
         if (release == null) {
-            _state.value = State(phase = Phase.ERROR, error = "нет связи с GitHub")
+            _state.value = State(
+                phase = Phase.ERROR,
+                error = if (tag != null) {
+                    "в релизе v$tag ещё нет файла APK"
+                } else {
+                    "нет связи с GitHub"
+                }
+            )
             return
         }
         lastRelease = release
@@ -241,10 +251,16 @@ object UpdateManager {
         return removable && name != keepName
     }
 
-    private suspend fun fetchLatest(): Release? = withContext(Dispatchers.IO) {
+    /** Тег из ответа GitHub, даже если APK в релизе ещё не загружен. */
+    private fun parseTag(json: String): String? {
+        val root = runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return null
+        return root["tag_name"].contentOrNull()?.removePrefix("v")?.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun fetchLatest(): Pair<String?, Release?> = withContext(Dispatchers.IO) {
         val url = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
-        val body = httpGet(url) ?: return@withContext null
-        parseRelease(body)
+        val body = httpGet(url) ?: return@withContext (null to null)
+        parseTag(body) to parseRelease(body)
     }
 
     /**
@@ -367,9 +383,21 @@ object UpdateManager {
         return major * 10_000 + minor * 100 + patch
     }
 
-    /** Строго новее установленной версии. */
-    internal fun isNewer(tag: String, currentCode: Int = APP_VERSION_CODE): Boolean =
-        versionCodeOf(tag) > currentCode
+    /** Строго новее установленной версии — сравнение по MAJOR.MINOR.PATCH имени сборки. */
+    internal fun isNewer(tag: String, currentName: String = APP_VERSION): Boolean =
+        compareVersionNames(tag, currentName) > 0
+
+    internal fun compareVersionNames(a: String, b: String): Int {
+        fun parts(s: String) = s.trim().removePrefix("v").split('.', '-', '+')
+            .map { it.toIntOrNull() ?: 0 }
+        val x = parts(a)
+        val y = parts(b)
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val d = (x.getOrNull(i) ?: 0) - (y.getOrNull(i) ?: 0)
+            if (d != 0) return d
+        }
+        return 0
+    }
 
     private fun httpGet(url: String): String? {
         var conn: HttpURLConnection? = null
@@ -394,3 +422,4 @@ object UpdateManager {
         }
     }
 }
+

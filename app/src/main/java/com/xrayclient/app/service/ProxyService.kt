@@ -272,11 +272,18 @@ class ProxyService : VpnService() {
         AppLog.i(TAG, "[SERVICE] onDestroy: generation=$generation")
         generation++
         scope.cancel()
-        releaseScope.launch {
-            AppLog.d(TAG, "[SERVICE] onDestroy: фоновая очистка ресурсов")
-            session.withLock { releaseTunnel() }
-            AppLog.d(TAG, "[SERVICE] onDestroy: очистка завершена")
-        }
+        // Синхронно доводим очистку: если уйти в фон, процесс могут убить раньше,
+        // чем закроется TUN, и VPN-интерфейс останется поднятым.
+        val destroyStartedAt = System.currentTimeMillis()
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                    session.withLock { releaseTunnel() }
+                }
+            }
+        }.onFailure { AppLog.e(TAG, "[SERVICE] onDestroy: очистка с ошибкой", it) }
+        AppLog.i(TAG, "[SERVICE] onDestroy: очистка завершена за ${System.currentTimeMillis() - destroyStartedAt} мс")
+        releaseScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -916,10 +923,16 @@ class ProxyService : VpnService() {
         watchdogExhausted = false
         RuntimeStatus.reset()
         lastNotificationText = null
-        AppLog.d(TAG, "[SERVICE] stopTunnel: RuntimeStatus сброшен, ресурсы освобождаются в фоне")
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        releaseScope.launch { session.withLock { releaseTunnel() } }
-        stopSelf()
+        AppLog.d(TAG, "[SERVICE] stopTunnel: RuntimeStatus сброшен, освобождаю ресурсы, потом останов сервиса")
+        val stopRequestedAt = System.currentTimeMillis()
+        // Сначала реально снимаем туннель (TUN + ядро), только потом теряем foreground и останавливаем сервис.
+        // Иначе система может убить процесс в середине очистки и VPN-интерфейс останется поднятым.
+        releaseScope.launch {
+            session.withLock { releaseTunnel() }
+            AppLog.i(TAG, "[SERVICE] stopTunnel: туннель снят за ${System.currentTimeMillis() - stopRequestedAt} мс")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun ensureGeoAssets(): String = GeoAssets.ensure(this)
