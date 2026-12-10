@@ -222,7 +222,8 @@ fun DevScreen(navController: NavHostController) {
         }
     }
 
-    fun resetOverrides() {
+    /** Гасит все переопределения; silent — без тоста (когда сброс идёт вслед за мастер-переключателем). */
+    fun resetOverrides(silent: Boolean = false) {
         showAllFeatures = false
         showRawParams = false
         showDisabledProviders = false
@@ -240,12 +241,15 @@ fun DevScreen(navController: NavHostController) {
             dataStoreManager.saveDevForceRuleList(false)
             dataStoreManager.saveDevForceBanner(false)
             dataStoreManager.saveDevForceUpdateButton(false)
-            AppLog.i(TAG, "все переопределения сброшены")
-            Toast.makeText(context, "Переопределения сброшены", Toast.LENGTH_SHORT).show()
+            AppLog.i(TAG, "все переопределения сброшены" + if (silent) " (вместе с меню разработчика)" else "")
+            if (!silent) {
+                Toast.makeText(context, "Переопределения сброшены", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     fun disableDevMode() {
+        resetOverrides(silent = true)
         scope.launch {
             dataStoreManager.saveDevMode(false)
             AppLog.i(TAG, "режим разработчика выключен")
@@ -310,6 +314,9 @@ fun DevScreen(navController: NavHostController) {
                                 AppLog.i(TAG, "меню разработчика в настройках: $checked")
                             }
                             if (!checked) {
+                                // Мастер-переключатель гасит всё, что им разрешено: иначе force*-флаги
+                                // продолжают работать при скрытом меню.
+                                resetOverrides(silent = true)
                                 Toast.makeText(
                                     context,
                                     context.getString(R.string.dev_menu_hidden),

@@ -1425,6 +1425,7 @@ private fun SettingsContent(
                 TextButton(onClick = {
                     if (devCode == DEV_CODE) {
                         devMode = true
+                        devMenuEnabled = true
                         showDevDialog = false
                         devCode = ""
                         scope.launch {
