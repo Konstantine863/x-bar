@@ -13,8 +13,8 @@ android {
         applicationId = "com.xrayclient.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -102,6 +102,7 @@ dependencies {
     // РЇРґСЂРѕ РїСЂРѕРєСЃРё: xray-core (gomobile) Рё tun2socks
     implementation(files("libs/libv2ray.aar"))
     implementation(files("libs/hevtunnel-1.0.1.aar"))
+    implementation(files("libs/awg.aar"))
 
     // JVM unit-тесты
     testImplementation("junit:junit:4.13.2")

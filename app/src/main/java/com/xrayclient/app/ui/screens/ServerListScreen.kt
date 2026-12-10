@@ -75,6 +75,7 @@ import com.xrayclient.app.data.SubscriptionManager
 import com.xrayclient.app.data.toProvider
 import com.xrayclient.app.model.Features
 import com.xrayclient.app.model.Managed
+import com.xrayclient.app.model.Protocol
 import com.xrayclient.app.model.Provider
 import com.xrayclient.app.model.Server
 import com.xrayclient.app.service.ProxyService
@@ -1584,7 +1585,8 @@ private fun ProviderCard(
                                 rawGroup.ifBlank { provider.title.ifBlank { manualTitle } }
                             },
                             description = groupNodes.firstOrNull { it.groupDescription.isNotBlank() }
-                                ?.groupDescription.orEmpty(),
+                                ?.groupDescription
+                                ?: groupNodes.firstOrNull()?.let { protocolSummary(it) }.orEmpty(),
                             pingMs = pings[groupKey],
                             hasPing = pings.containsKey(groupKey),
                             pingHost = groupNodes.firstOrNull()?.address,
@@ -2114,7 +2116,18 @@ private fun ProviderUrlDialog(
  * JSON конфига группы для просмотра: берём конфиг панели (с балансировщиком),
  * иначе собираем из узлов группы. Форматируем для читаемости.
  */
+/** Вторая строка группы, когда подписка не прислала description: «vless / hysteria / tls / JSON». */
+private fun protocolSummary(server: Server): String = buildList {
+    add(server.protocol.name.lowercase())
+    if (server.network.isNotBlank()) add(server.network.replaceFirstChar { it.uppercase() })
+    if (server.tls.isNotBlank() && server.tls != "none") add(server.tls)
+    if (server.streamJson.isNotBlank()) add("JSON")
+}.joinToString(" / ")
+
 private fun groupConfigText(provider: Provider, group: String, nodes: List<Server>): String {
+    // AmneziaWG: в конфиг ядра не превращается, показываем исходный .conf узла.
+    nodes.firstOrNull { it.group == group && it.protocol == Protocol.AmneziaWG && it.awgConfig.isNotBlank() }
+        ?.let { return it.awgConfig }
     val raw = provider.rawConfigs[group] ?: runCatching {
         XrayCore.buildGroupConfig(group, nodes.filter { it.group == group })
     }.getOrElse { return "{}" }
