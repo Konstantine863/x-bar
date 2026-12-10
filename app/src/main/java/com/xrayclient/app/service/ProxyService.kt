@@ -15,6 +15,8 @@ import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import com.xrayclient.app.MainActivity
 import com.xrayclient.app.R
+import com.xrayclient.awg.Awg
+import com.xrayclient.app.core.AwgConfig
 import com.xrayclient.app.core.ConnState
 import com.xrayclient.app.core.FastPing
 import com.xrayclient.app.core.GeoAssets
@@ -24,7 +26,9 @@ import com.xrayclient.app.core.XrayEngine
 import com.xrayclient.app.core.XraySettings
 import com.xrayclient.app.data.DataStoreManager
 import com.xrayclient.app.model.Managed
+import com.xrayclient.app.model.Protocol
 import com.xrayclient.app.model.Provider
+import com.xrayclient.app.model.Server
 import com.xrayclient.app.util.AppLog
 import com.xrayclient.app.util.NetPing
 import kotlinx.coroutines.CancellationException
@@ -37,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.io.File
@@ -86,6 +91,11 @@ class ProxyService : VpnService() {
     private val powerManager by lazy { getSystemService(PowerManager::class.java) }
     private var tun: ParcelFileDescriptor? = null
     private var tunnelStarted = false
+
+    /** AmneziaWG поднят нативным движком: tun2socks и xray-core в этой сессии не участвуют. */
+    private var awgActive = false
+    private var lastAwgRx = 0L
+    private var lastAwgTx = 0L
 
     @Volatile
     private var generation = 0
@@ -374,6 +384,12 @@ class ProxyService : VpnService() {
                         return@withLock
                     }
 
+                    val awgNode = (server ?: target)?.takeIf { it.protocol == Protocol.AmneziaWG }
+                    if (awgNode != null) {
+                        connectAmnezia(gen, awgNode, provider, settings)
+                        return@withLock
+                    }
+
                     val tunStartedAt = System.currentTimeMillis()
                     AppLog.d(
                         TAG,
@@ -529,6 +545,127 @@ class ProxyService : VpnService() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * AmneziaWG: собственный VpnService-туннель из .conf узла, дальше трафик ведёт нативный движок.
+     * xray-core и tun2socks в этой сессии не запускаются.
+     */
+    private suspend fun connectAmnezia(gen: Int, node: Server, provider: Provider?, settings: XraySettings) {
+        val cfg = AwgConfig.parse(node.awgConfig)
+            ?: throw IllegalStateException("AmneziaWG: не удалось разобрать .conf узла")
+        AppLog.i(
+            TAG,
+            "[AWG] узел=${node.name}, endpoint=${cfg.endpointHost}:${cfg.endpointPort}, адресов=${cfg.addresses.size}, " +
+                "маршрутов=${cfg.allowedIps.size}, dns=${cfg.dns.size}, mtu=${cfg.mtu}"
+        )
+        val tunStartedAt = System.currentTimeMillis()
+        val builder = Builder()
+            .setSession("X-BAR")
+            .setMtu(cfg.mtu)
+        var added = 0
+        cfg.addressParts().forEach { (address, prefix) ->
+            builder.addAddress(address, prefix)
+            added++
+        }
+        if (added == 0) throw IllegalStateException("AmneziaWG: в .conf нет Address")
+        val dns = cfg.dns.ifEmpty { listOf("1.1.1.1") }
+        dns.forEach { builder.addDnsServer(it) }
+        cfg.allowedIps.forEach { route ->
+            val parts = route.split("/")
+            val prefix = parts.getOrNull(1)?.toIntOrNull()
+            if (prefix == null) {
+                AppLog.w(TAG, "[AWG] маршрут '$route' пропущен: нет префикса")
+            } else {
+                runCatching { builder.addRoute(parts[0], prefix) }
+                    .onFailure { AppLog.w(TAG, "[AWG] маршрут '$route' пропущен: ${it.message}") }
+            }
+        }
+        applyTunParams(builder, provider, settings)
+        val pfd = builder.establish() ?: throw IllegalStateException("VPN не разрешён пользователем")
+        // fd передаётся нативной стороне: detachFd снимает владение, иначе Java закроет его дважды
+        val rawFd = pfd.detachFd()
+        pfd.close()
+        AppLog.i(TAG, "[AWG] establish: fd=$rawFd, mtu=${cfg.mtu}, прошло ${System.currentTimeMillis() - tunStartedAt} мс")
+
+        val startError = withContext(Dispatchers.IO) { Awg.start(rawFd.toLong(), cfg.mtu.toLong(), cfg.toUapi()) }
+        if (startError.isNotEmpty()) throw IllegalStateException("AmneziaWG: $startError")
+        awgActive = true
+        lastAwgRx = 0L
+        lastAwgTx = 0L
+        AppLog.i(TAG, "[AWG] движок поднят, generation=$gen")
+
+        if (gen != generation) {
+            AppLog.w(TAG, "[AWG] generation $gen устарел после старта движка, отмена")
+            releaseTunnel()
+            return
+        }
+
+        RuntimeStatus.state.value = ConnState.CONNECTED
+        connectedAtMs = System.currentTimeMillis()
+        speedUpBps = 0.0
+        speedDownBps = 0.0
+        lastTickMs = SystemClock.elapsedRealtime()
+        exitIp = null
+        exitIpAtMs = 0L
+        AppLog.i(TAG, "[AWG] состояние CONNECTED, generation=$gen")
+        updateNotification(notificationText())
+        scope.launch {
+            try {
+                DataStoreManager(this@ProxyService).saveLastServerId(node.id)
+            } catch (t: Throwable) {
+                AppLog.e(TAG, "[AWG] не удалось сохранить lastServerId=${node.id}", t)
+            }
+        }
+        statsJob = scope.launch { awgStatsLoop(gen) }
+    }
+
+    /** Трафик AmneziaWG: счётчики rx/tx из uapi нативного движка. */
+    private suspend fun awgStatsLoop(gen: Int) {
+        AppLog.d(TAG, "[AWG] тикер трафика запущен (generation=$gen, интервал 1 с)")
+        var tick = 0
+        var totalUp = 0L
+        var totalDown = 0L
+        while (true) {
+            if (gen != generation) {
+                AppLog.d(TAG, "[AWG] тикер остановлен: generation=$gen устарел (текущая $generation)")
+                return
+            }
+            if (tick % 5 == 0) {
+                notifLines = runCatching { DataStoreManager(applicationContext).loadNotificationLines() }
+                    .getOrNull() ?: notifLines
+            }
+            val raw = withContext(Dispatchers.IO) { runCatching { Awg.stats() }.getOrDefault("") }
+            if (raw.isNotEmpty()) {
+                val parts = raw.split('\t')
+                val rx = parts.getOrNull(0)?.toLongOrNull() ?: -1L
+                val tx = parts.getOrNull(1)?.toLongOrNull() ?: -1L
+                if (rx >= 0 && tx >= 0) {
+                    // счётчики устройства накопительные — дельты считаем сами
+                    val up = (tx - lastAwgTx).coerceAtLeast(0L)
+                    val down = (rx - lastAwgRx).coerceAtLeast(0L)
+                    lastAwgRx = rx
+                    lastAwgTx = tx
+                    totalUp += up
+                    totalDown += down
+                    RuntimeStatus.upload.value = totalUp
+                    RuntimeStatus.download.value = totalDown
+                    val nowTick = SystemClock.elapsedRealtime()
+                    val dtMs = nowTick - lastTickMs
+                    if (lastTickMs > 0L && dtMs > 200L) {
+                        speedUpBps = up * 1000.0 / dtMs
+                        speedDownBps = down * 1000.0 / dtMs
+                    }
+                    lastTickMs = nowTick
+                    if (tick % 10 == 0) {
+                        AppLog.d(TAG, "[AWG] итого upload=$totalUp, download=$totalDown (дельта $up/$down)")
+                    }
+                }
+            }
+            updateNotification(notificationText())
+            tick++
+            delay(1_000)
         }
     }
 
@@ -938,7 +1075,16 @@ class ProxyService : VpnService() {
     private fun ensureGeoAssets(): String = GeoAssets.ensure(this)
 
     private fun releaseTunnel() {
-        AppLog.d(TAG, "[SERVICE] releaseTunnel: tunnelStarted=$tunnelStarted, tun=${tun?.fd}")
+        AppLog.d(TAG, "[SERVICE] releaseTunnel: tunnelStarted=$tunnelStarted, tun=${tun?.fd}, awg=$awgActive")
+        if (awgActive) {
+            try {
+                Awg.stop()
+                AppLog.d(TAG, "[SERVICE] releaseTunnel: движок AmneziaWG остановлен")
+            } catch (e: Exception) {
+                AppLog.e(TAG, "[SERVICE] releaseTunnel: ошибка остановки AmneziaWG", e)
+            }
+            awgActive = false
+        }
         if (tunnelStarted) {
             try {
                 HevTunnel.stop()

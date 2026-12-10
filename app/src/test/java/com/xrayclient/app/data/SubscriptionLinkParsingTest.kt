@@ -141,11 +141,30 @@ class SubscriptionLinkParsingTest {
     }
 
     @Test
+    fun `hysteria2 link keeps auth sni and obfs`() = runBlocking {
+        val link = "hysteria2://s3cret@h.example.com:8443/?sni=cdn.example.com&insecure=1" +
+            "&obfs=salamander&obfs-password=obfs-pass#H2"
+        val server = manager.parseSubscription(link).first.single()
+
+        assertEquals(Protocol.Hysteria2, server.protocol)
+        assertEquals("h.example.com", server.address)
+        assertEquals(8443, server.port)
+        assertEquals("s3cret", server.password)
+        assertEquals("h2", server.network)
+        assertEquals("tls", server.tls)
+        assertEquals("cdn.example.com", server.sni)
+        assertTrue(server.allowInsecure)
+        assertEquals("salamander", server.obfs)
+        assertEquals("obfs-pass", server.obfsPassword)
+        assertEquals("H2", server.name)
+
+        val hy2 = manager.parseSubscription("hy2://pw@p.example.com").first.single()
+        assertEquals(Protocol.Hysteria2, hy2.protocol)
+        assertEquals(443, hy2.port)
+    }
+
+    @Test
     fun `unsupported and unknown schemes are skipped`() = runBlocking {
-        assertTrue(manager.parseSubscription("hysteria2://pw@h.example.com:443#H").first.isEmpty())
-        assertEquals(1, manager.skippedCount)
-        assertTrue(manager.parseSubscription("hy2://pw@h.example.com:443").first.isEmpty())
-        assertEquals(1, manager.skippedCount)
         assertTrue(manager.parseSubscription("wireguard://x@h.example.com:51820").first.isEmpty())
         assertEquals(1, manager.skippedCount)
     }
@@ -153,7 +172,7 @@ class SubscriptionLinkParsingTest {
     @Test
     fun `parseText handles bom comments blank lines and skips unsupported`() = runBlocking {
         val text = "\uFEFF# comment\n\nvless://u1@a.example:443#A\n// slash comment\n" +
-            "vless://u2@b.example:8443#B\nhysteria2://x@c.example:443"
+            "vless://u2@b.example:8443#B\nmystery://x@c.example:443"
 
         val servers = manager.parseText(text)
 

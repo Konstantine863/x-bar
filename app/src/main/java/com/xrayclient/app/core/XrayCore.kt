@@ -584,6 +584,9 @@ object XrayCore {
             Protocol.Trojan -> "trojan"
             Protocol.Shadowsocks -> "shadowsocks"
             Protocol.Socks -> "socks"
+            Protocol.Hysteria2 -> "hysteria"
+            // AmneziaWG крутится нативным движком (amneziawg-go), в xray-конфиг не попадает.
+            Protocol.AmneziaWG -> throw IllegalStateException("AmneziaWG собирается нативным движком, а не xray-core")
         })
         put("settings", when (server.protocol) {
             Protocol.VLESS, Protocol.VMess -> buildJsonObject {
@@ -644,6 +647,15 @@ object XrayCore {
                     })
                 })
             }
+
+            // HysteriaClientConfig: version обязан быть 2, auth живёт в транспорте.
+            Protocol.Hysteria2 -> buildJsonObject {
+                put("version", 2)
+                put("address", server.address)
+                put("port", server.port)
+            }
+
+            Protocol.AmneziaWG -> buildJsonObject { }
         })
         // поток из подписки (xray JSON) переносим как есть: там padding/host/extra, которые нельзя восстановить из URI
         put("streamSettings", rawStream(server) ?: buildStreamSettings(server))
@@ -657,6 +669,34 @@ object XrayCore {
     }
 
     private fun buildStreamSettings(server: Server): JsonObject = buildJsonObject {
+        if (server.protocol == Protocol.Hysteria2) {
+            put("network", "hysteria")
+            // Транспорт hysteria без TLS не стартует (dialer: "tls config is nil").
+            put("security", "tls")
+            put("tlsSettings", buildJsonObject {
+                put("serverName", server.sni.ifBlank { server.address })
+                if (server.allowInsecure) put("allowInsecure", true)
+                putAlpn(server.alpn.ifBlank { "h3" })
+            })
+            put("hysteriaSettings", buildJsonObject {
+                put("version", 2)
+                put("auth", server.password)
+                put("udpIdleTimeout", 60)
+            })
+            // obfs hysteria2 = маска salamander поверх QUIC-UDP (finalmask).
+            if (server.obfs.equals("salamander", ignoreCase = true) && server.obfsPassword.isNotBlank()) {
+                put("finalmask", buildJsonObject {
+                    put("udp", buildJsonArray {
+                        add(buildJsonObject {
+                            put("type", "salamander")
+                            put("settings", buildJsonObject { put("password", server.obfsPassword) })
+                        })
+                    })
+                })
+            }
+            return@buildJsonObject
+        }
+
         val network = when (val n = server.network.lowercase()) {
             "h2" -> "http"
             "tcp", "ws", "grpc", "http", "xhttp" -> n

@@ -60,6 +60,8 @@ class XrayCoreConfigTest {
         shortId: String = "",
         allowInsecure: Boolean = false,
         flow: String = "",
+        obfs: String = "",
+        obfsPassword: String = "",
         streamJson: String = "",
     ) = Server(
         id = "srv-$name",
@@ -85,6 +87,8 @@ class XrayCoreConfigTest {
         shortId = shortId,
         allowInsecure = allowInsecure,
         flow = flow,
+        obfs = obfs,
+        obfsPassword = obfsPassword,
         streamJson = streamJson,
     )
 
@@ -243,6 +247,39 @@ class XrayCoreConfigTest {
         assertFalse(
             withoutCreds.obj("settings").arr("servers")[0].jsonObject.hasKey("users"),
         )
+    }
+
+    @Test
+    fun `buildConfig Hysteria2 builds hysteria transport with tls auth and obfs`() {
+        val node = server(
+            protocol = Protocol.Hysteria2,
+            port = 8443,
+            password = "auth-pass",
+            network = "hysteria",
+            tls = "tls",
+            sni = "cdn.example.com",
+            allowInsecure = true,
+            obfs = "salamander",
+            obfsPassword = "obfs-pass",
+        )
+        val outbound = parse(XrayCore.buildConfig(node)).arr("outbounds")[0].jsonObject
+        assertEquals("hysteria", outbound.str("protocol"))
+        val settings = outbound.obj("settings")
+        assertEquals(2, settings.num("version"))
+        assertEquals("vpn.example.com", settings.str("address"))
+        assertEquals(8443, settings.num("port"))
+
+        val stream = outbound.obj("streamSettings")
+        assertEquals("hysteria", stream.str("network"))
+        assertEquals("tls", stream.str("security"))
+        assertEquals("cdn.example.com", stream.obj("tlsSettings").str("serverName"))
+        assertEquals("h3", stream.obj("tlsSettings").arr("alpn")[0].jsonPrimitive.content)
+        val hysteria = stream.obj("hysteriaSettings")
+        assertEquals(2, hysteria.num("version"))
+        assertEquals("auth-pass", hysteria.str("auth"))
+        val mask = stream.obj("finalmask").arr("udp")[0].jsonObject
+        assertEquals("salamander", mask.str("type"))
+        assertEquals("obfs-pass", mask.obj("settings").str("password"))
     }
 
     @Test
