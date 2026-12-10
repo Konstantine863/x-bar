@@ -32,20 +32,14 @@ class UpdateManagerExtraTest {
     }
 
     @Test
-    fun `isNewer compares against shipped version code`() {
-        assertFalse(UpdateManager.isNewer("v1.0.5"))
-        assertFalse(UpdateManager.isNewer("v1.0.4"))
-        assertFalse(UpdateManager.isNewer("latest"))
-        assertTrue(UpdateManager.isNewer("v1.0.6"))
-        assertTrue(UpdateManager.isNewer("v1.1.0"))
-        assertTrue(UpdateManager.isNewer("v2.0.0"))
-    }
-
-    @Test
-    fun `isNewer honours explicit current version code`() {
-        assertFalse(UpdateManager.isNewer("v1.0.0", 10_000))
-        assertTrue(UpdateManager.isNewer("v1.0.1", 10_000))
-        assertTrue(UpdateManager.isNewer("v0.0.1", 0))
+    fun `isNewer compares version names`() {
+        assertFalse(UpdateManager.isNewer("v1.0.5", "v1.0.5"))
+        assertFalse(UpdateManager.isNewer("v1.0.4", "v1.0.5"))
+        assertFalse(UpdateManager.isNewer("latest", "v1.0.5"))
+        assertTrue(UpdateManager.isNewer("v1.0.6", "v1.0.5"))
+        assertTrue(UpdateManager.isNewer("v1.1.0", "v1.0.5"))
+        assertTrue(UpdateManager.isNewer("v2.0.0", "v1.0.5"))
+        assertTrue(UpdateManager.isNewer("v0.0.1", "v0.0.0"))
     }
 
     // ---------- parseRelease ----------
