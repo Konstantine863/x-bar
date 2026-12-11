@@ -56,6 +56,8 @@ data class XraySettings(
     val lan: Boolean = false,
     val perAppMode: String = "off",
     val perAppList: Set<String> = emptySet(),
+    /** Пользователь сам выбрал per-app режим: параметры подписки его не перезаписывают. */
+    val perAppChosen: Boolean = false,
     val socksAuth: Boolean = false,
     val socksUser: String = "",
     val socksPass: String = "",
