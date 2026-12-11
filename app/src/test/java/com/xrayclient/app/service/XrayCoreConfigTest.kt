@@ -413,6 +413,33 @@ class XrayCoreConfigTest {
         }
     }
 
+    @Test
+    fun `buildGroupConfig builds hysteria nodes`() {
+        // Группа из подписки может целиком состоять из Hysteria2-узлов.
+        val node = server(
+            protocol = Protocol.Hysteria2, name = "h2", network = "hysteria", tls = "tls",
+            password = "auth-pass", sni = "bar-com.ru", obfs = "salamander", obfsPassword = "mask"
+        )
+        val outbound = parse(XrayCore.buildGroupConfig("H", listOf(node))).arr("outbounds")
+            .map { it.jsonObject }.single()
+
+        assertEquals("hysteria", outbound.str("protocol"))
+        assertEquals("hysteria", outbound.obj("streamSettings").str("network"))
+        assertEquals("auth-pass", outbound.obj("streamSettings").obj("hysteriaSettings").str("auth"))
+    }
+
+    @Test
+    fun `buildGroupConfig refuses amneziawg nodes`() {
+        // AWG крутится нативным движком: попасть в xray-конфиг он не должен ни в группе, ни одиночно.
+        val node = server(protocol = Protocol.AmneziaWG, name = "awg", network = "wireguard")
+        assertThrows(IllegalStateException::class.java) {
+            XrayCore.buildGroupConfig("A", listOf(node))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            XrayCore.buildConfig(node)
+        }
+    }
+
     // ---------- applyMux ----------
 
     @Test

@@ -147,14 +147,19 @@ class ExtendedUiTest {
             awaitAppWindow()
             openSettings()
             categories.forEach { (header, content) ->
-                val headerObject = ensureVisibleText(header)
-                assertNotNull("Не найден раздел настроек «$header»", headerObject)
-                headerObject!!.click()
-                device.waitForIdle(300)
-                assertNotNull(
-                    "Раздел «$header» не раскрылся: не появился «$content»",
-                    ensureVisibleText(content),
-                )
+                // Клик по ноде, найденной после прокрутки, иногда попадает в устаревшую ноду:
+                // раздел остаётся свёрнутым, и поиск контента крутит список вхолостую. Повторяем.
+                var attempt = 0
+                while (true) {
+                    val headerObject = ensureVisibleText(header)
+                    assertNotNull("Не найден раздел настроек «$header»", headerObject)
+                    headerObject!!.click()
+                    device.waitForIdle(300)
+                    if (ensureVisibleText(content, timeoutMs = 6_000) != null) break
+                    if (++attempt >= 2) throw AssertionError(
+                        "Раздел «$header» не раскрылся: не появился «$content» (2 клика)",
+                    )
+                }
                 // Сворачиваем обратно: иначе список удлиняется и следующие заголовки уезжают.
                 ensureVisibleText(header)?.click()
                 device.waitForIdle(300)
@@ -341,28 +346,31 @@ class ExtendedUiTest {
      * Выводит текст в видимую безопасную зону и возвращает ноду.
      * Если текст ещё не отрисован, прокручивает содержимое вверх (вниз по списку).
      */
-    private fun ensureVisibleText(text: String, timeoutMs: Long = 10_000): UiObject2? {
-        val deadline = SystemClock.uptimeMillis() + timeoutMs
-        var rewound = false
-        while (SystemClock.uptimeMillis() < deadline) {
-            val obj = device.findObject(By.text(text))
-            val center = obj?.takeIf { isOnScreen(it) }
-                ?.let { runCatching { it.visibleCenter }.getOrNull() }
-            if (center != null) {
-                when {
-                    center.y < safeTop() -> swipeDown()
-                    center.y > safeBottom() -> swipeUp()
-                    else -> return obj
+    private fun ensureVisibleText(text: String, timeoutMs: Long = 20_000): UiObject2? {
+        fun search(budgetMs: Long): UiObject2? {
+            val deadline = SystemClock.uptimeMillis() + budgetMs
+            while (SystemClock.uptimeMillis() < deadline) {
+                val obj = device.findObject(By.text(text))
+                val center = obj?.takeIf { isOnScreen(it) }
+                    ?.let { runCatching { it.visibleCenter }.getOrNull() }
+                if (center != null) {
+                    when {
+                        center.y < safeTop() -> swipeDown()
+                        center.y > safeBottom() -> swipeUp()
+                        else -> return obj
+                    }
+                } else {
+                    swipeUp()
                 }
-            } else if (!rewound) {
-                // Список мог быть уже прокручен за нужную строку — возвращаемся к началу.
-                repeat(6) { swipeDown() }
-                rewound = true
-            } else {
-                swipeUp()
             }
+            return null
         }
-        return null
+        // Обычный случай — цель ниже по списку. Отмотка к началу только после промаха: на эмуляторе
+        // шесть свайпов занимают секунды и раньше съедали весь бюджет поиска.
+        return search(timeoutMs / 2) ?: run {
+            repeat(6) { swipeDown() }
+            search(timeoutMs / 2)
+        }
     }
 
     private fun tapText(text: String, timeoutMs: Long = 10_000): UiObject2 {

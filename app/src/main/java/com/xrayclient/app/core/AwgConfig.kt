@@ -29,7 +29,9 @@ data class AwgConfig(
         append("replace_peers=true\n")
         append("public_key=").append(peerPublicKey).append('\n')
         if (presharedKey.isNotEmpty()) append("preshared_key=").append(presharedKey).append('\n')
-        append("endpoint=").append(endpointHost).append(':').append(endpointPort).append('\n')
+        // UAPI разбирает endpoint через net.SplitHostPort: IPv6 требует скобок.
+        val host = if (endpointHost.contains(':')) "[$endpointHost]" else endpointHost
+        append("endpoint=").append(host).append(':').append(endpointPort).append('\n')
         keepalive?.let { append("persistent_keepalive_interval=").append(it).append('\n') }
         append("replace_allowed_ips=true\n")
         val ips = allowedIps.ifEmpty { listOf("0.0.0.0/0", "::/0") }
