@@ -191,6 +191,24 @@ class SettingsMergeTest {
         assertNull(settings.pingOnOpen)
         assertNull(settings.perAppMode)
         assertNull(settings.perAppList)
+        assertNull(settings.autoUpdateMinutes)
+    }
+
+    @Test
+    fun `subscription interval overwrites saved auto update minutes`() {
+        // Profile-Update-Interval пришёл (1 ч) — интервал применяется как значение настройки.
+        assertEquals(
+            60,
+            SettingsMerge.settingsFromSubscription(provider(interval = 60)).autoUpdateMinutes
+        )
+        // Интервала нет — ключ не передан, остаётся последнее применённое значение.
+        assertNull(SettingsMerge.settingsFromSubscription(provider(interval = 0)).autoUpdateMinutes)
+        // Подписка выключила автообновление — интервал не применяем.
+        assertNull(
+            SettingsMerge.settingsFromSubscription(
+                provider(interval = 60, features = mapOf(Features.AUTO_UPDATE to false))
+            ).autoUpdateMinutes
+        )
     }
 
     @Test
