@@ -259,8 +259,12 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         val collapse = (userCollapse ?: fromSub ?: true) && loaded.none {
             it.isParamEnabled(Managed.SUBSCRIPTIONS_EXPAND_NOW) && it.paramBool(Managed.SUBSCRIPTIONS_EXPAND_NOW)
         }
-        if (collapse && collapsedProviders.isEmpty()) {
-            collapsedProviders = loaded.map { it.id }.toSet()
+        // Подписка может и запретить сворачивание (subscriptions-collapse=0): тогда
+        // список раскрывается, даже если раньше провайдеры были свёрнуты.
+        collapsedProviders = when {
+            !collapse -> emptySet()
+            collapsedProviders.isEmpty() -> loaded.map { it.id }.toSet()
+            else -> collapsedProviders
         }
         isLoaded = true
         AppLog.d(TAG, "reload: провайдеров=${providers.size}, узлов=${servers.size}, collapse=$collapse")
