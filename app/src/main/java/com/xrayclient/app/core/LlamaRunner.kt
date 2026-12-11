@@ -62,6 +62,8 @@ object LlamaRunner {
         system: String = DEFAULT_SYSTEM,
         maxTokens: Int = 192,
         threads: Int = 4,
+        /** Сколько символов диагностики отдать модели: для «всех логов» нужно больше 1200. */
+        maxDiagnosticsChars: Int = MAX_DIAGNOSTICS_CHARS,
         onChunk: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val binary = binary(context)
@@ -73,7 +75,7 @@ object LlamaRunner {
             return@withContext Result.failure(IllegalStateException("модель не скачана"))
         }
 
-        val prompt = chatPrompt(system, composeUserMessage(question, diagnostics))
+        val prompt = chatPrompt(system, composeUserMessage(question, diagnostics, maxDiagnosticsChars))
         val command = listOf(
             binary.absolutePath,
             "-m", model.absolutePath,
@@ -131,10 +133,10 @@ object LlamaRunner {
 
     /** Chat-шаблон Qwen2.5 (ChatML): модель не видит служебных токенов в ответе. */
     /** Вопрос пользователя + сжатая диагностика (находки правил и хвост лога). */
-    private fun composeUserMessage(question: String, diagnostics: String): String {
+    private fun composeUserMessage(question: String, diagnostics: String, limit: Int): String {
         val ctx = diagnostics.trim()
         if (ctx.isEmpty()) return question.trim()
-        val trimmed = if (ctx.length <= MAX_DIAGNOSTICS_CHARS) ctx else ctx.takeLast(MAX_DIAGNOSTICS_CHARS)
+        val trimmed = if (ctx.length <= limit) ctx else ctx.takeLast(limit)
         return buildString {
             append(question.trim()).append("\n\n")
             append("Данные диагностики приложения (могут помочь ответить):\n")

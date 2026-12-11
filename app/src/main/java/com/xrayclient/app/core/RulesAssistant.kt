@@ -13,6 +13,16 @@ import java.util.Locale
 /** Насколько находка важна: ERROR ломает подключение, WARNING — нестабильность. */
 enum class Severity { OK, WARNING, ERROR }
 
+/** За какой период «Умная проверка» и модель смотрят лог. */
+enum class LogPeriod(val millis: Long?) {
+    HOUR(60L * 60 * 1000),
+    DAY(24L * 60 * 60 * 1000),
+    WEEK(7L * 24 * 60 * 60 * 1000),
+    ALL(null);
+
+    fun cutoff(now: Long): Long? = millis?.let { now - it }
+}
+
 data class AssistantFinding(
     val severity: Severity,
     val title: String,
@@ -37,6 +47,12 @@ object RulesAssistant {
     private val TRAFFIC_TOTAL =
         Regex("""\[TRAFFIC] итого upload=(\d+), download=(\d+).*?дельта (\d+)/(\d+)""")
 
+    /** Сколько символов лога можно отдать модели (контекст 4096 токенов). */
+    private const val LOG_DIAGNOSTICS_CHARS = 4000
+
+    /** Уровни W/E в строке логгера вида "2025-01-01 12:00:00.000 E/Tag: ...". */
+    private val ERROR_LEVEL = Regex(" [WE]/")
+
     private val HWID_PATTERN = Regex(
         "x-hwid-(?:limit|max-devices-reached)|" +
             "hwid.*(?:лимит|limit|превыш|exceed|занят|ban|block|too many)|" +
@@ -45,7 +61,7 @@ object RulesAssistant {
         RegexOption.IGNORE_CASE
     )
 
-    private data class LogLine(val time: Long?, val text: String)
+    internal data class LogLine(val time: Long?, val text: String)
 
     private class Rule(
         val title: String,
@@ -54,11 +70,12 @@ object RulesAssistant {
         val pattern: Regex
     )
 
-    suspend fun analyze(context: Context): List<AssistantFinding> = withContext(Dispatchers.IO) {
+    suspend fun analyze(
+        context: Context,
+        period: LogPeriod = LogPeriod.ALL
+    ): List<AssistantFinding> = withContext(Dispatchers.IO) {
         val ctx = context.applicationContext
-        val lines = readLogTail(ctx)
-            // «Повторное нажатие» — служебный UI-лог, в анализ не идёт.
-            .filterNot { it.text.contains("Повторное нажатие", ignoreCase = true) }
+        val lines = readLines(ctx, period)
 
         val dataStore = DataStoreManager(ctx)
         val providers = runCatching { dataStore.loadProviders() }.getOrElse { emptyList() }
@@ -197,6 +214,42 @@ object RulesAssistant {
             .take(MAX_FINDINGS)
         AppLog.i(TAG, "анализ: строк ${lines.size}, находок ${result.size}")
         result
+    }
+
+    /** Строки лога за выбранный период (без служебного UI-лога). */
+    private fun readLines(context: Context, period: LogPeriod): List<LogLine> =
+        linesWithinPeriod(readLogTail(context), period.cutoff(System.currentTimeMillis()))
+            // «Повторное нажатие» — служебный UI-лог, в анализ не идёт.
+            .filterNot { it.text.contains("Повторное нажатие", ignoreCase = true) }
+
+    /** null — без ограничения по времени (период «всё»). */
+    internal fun linesWithinPeriod(lines: List<LogLine>, cutoff: Long?): List<LogLine> =
+        if (cutoff == null) lines else lines.filter { it.time == null || it.time >= cutoff }
+
+    /** Строки W/E вместе с их стектрейсами (строки без времени наследуют предыдущую). */
+    internal fun errorLines(lines: List<LogLine>): List<LogLine> {
+        val out = mutableListOf<LogLine>()
+        var inError = false
+        for (line in lines) {
+            if (line.time != null) inError = ERROR_LEVEL.containsMatchIn(line.text)
+            if (inError) out += line
+        }
+        return out
+    }
+
+    /**
+     * Текст лога для модели: за период и, по требованию, только ошибки.
+     * Обрезается с конца: свежие записи важнее.
+     */
+    suspend fun logTextFor(
+        context: Context,
+        period: LogPeriod,
+        errorsOnly: Boolean,
+        maxChars: Int = LOG_DIAGNOSTICS_CHARS
+    ): String = withContext(Dispatchers.IO) {
+        val lines = readLines(context.applicationContext, period)
+        val selected = if (errorsOnly) errorLines(lines) else lines
+        selected.joinToString("\n") { it.text }.takeLast(maxChars)
     }
 
     /**

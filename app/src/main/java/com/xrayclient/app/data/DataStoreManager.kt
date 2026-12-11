@@ -972,7 +972,38 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         }
         return true
     }
+
+    // --- Период хранения логов ---
+
+    /** Период хранения лога в днях (1/3/7/14/30). */
+    suspend fun loadLogRetentionDays(): Int =
+        context.dataStore.data.first()[LOG_RETENTION_DAYS_KEY] ?: AppLog.DEFAULT_RETENTION_DAYS
+
+    suspend fun saveLogRetentionDays(days: Int) {
+        val value = days.coerceIn(1, 90)
+        AppLog.d(TAG, "save log_retention_days = $value")
+        context.dataStore.edit { it[LOG_RETENTION_DAYS_KEY] = value }
+    }
+
+    // --- Расширенные параметры фрагментирования (локальные значения по умолчанию) ---
+
+    suspend fun loadFragmentPackets(): String = stringPref(FRAGMENT_PACKETS_KEY, "tlshello")
+    suspend fun saveFragmentPackets(value: String) = saveStringPref(FRAGMENT_PACKETS_KEY, value)
+
+    suspend fun loadFragmentLength(): String = stringPref(FRAGMENT_LENGTH_KEY, "100-200")
+    suspend fun saveFragmentLength(value: String) = saveStringPref(FRAGMENT_LENGTH_KEY, value)
+
+    suspend fun loadFragmentInterval(): String = stringPref(FRAGMENT_INTERVAL_KEY, "10-20")
+    suspend fun saveFragmentInterval(value: String) = saveStringPref(FRAGMENT_INTERVAL_KEY, value)
 }
+
+// Ключи добавлены отдельным блоком, чтобы не пересекаться с правками других агентов.
+/** Период хранения логов в днях. */
+private val LOG_RETENTION_DAYS_KEY = intPreferencesKey("log_retention_days")
+private val FRAGMENT_PACKETS_KEY = stringPreferencesKey("tunnel_fragment_packets")
+private val FRAGMENT_LENGTH_KEY = stringPreferencesKey("tunnel_fragment_length")
+private val FRAGMENT_INTERVAL_KEY = stringPreferencesKey("tunnel_fragment_interval")
+
 
 
 

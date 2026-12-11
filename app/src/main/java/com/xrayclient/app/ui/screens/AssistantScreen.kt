@@ -2,6 +2,7 @@ package com.xrayclient.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,18 +52,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.xrayclient.app.R
 import com.xrayclient.app.core.AssistantFinding
 import com.xrayclient.app.core.LlamaRunner
+import com.xrayclient.app.core.LogPeriod
+import com.xrayclient.app.core.ModelTier
 import com.xrayclient.app.core.AiModel
 import com.xrayclient.app.core.OfflineAgent
-import com.xrayclient.app.util.AppLog
+import com.xrayclient.app.util.AppForeground
+import com.xrayclient.app.util.AssistantNotifier
 import com.xrayclient.app.core.RulesAssistant
 import com.xrayclient.app.core.Severity
 import com.xrayclient.app.ui.components.GradientTitle
 import com.xrayclient.app.ui.components.XrayBackground
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -90,6 +98,10 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var question by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf<String?>(null) }
     var asking by remember { mutableStateOf(false) }
+    /** Сколько ждём, прежде чем честно сказать «считаю в фоне». */
+    var backgroundHint by remember { mutableStateOf(false) }
+    var logPeriod by remember { mutableStateOf(LogPeriod.WEEK) }
+    var modelTab by remember { mutableStateOf(ModelTab.RECOMMENDED) }
 
     fun refreshModelState() {
         OfflineAgent.migrateLegacyModel(context)
@@ -104,7 +116,7 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         analyzing = true
         scope.launch {
             try {
-                findings = RulesAssistant.analyze(context)
+                findings = RulesAssistant.analyze(context, logPeriod)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -151,25 +163,40 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
 
-    /** Общий запуск модели: диагностика и текст вопроса задаются вызывающим. */
-    fun ask(questionText: String, diagnosticsText: String) {
+    /** Общий запуск модели: диагностика собирается лениво, уже внутри корутины. */
+    fun ask(questionText: String, diagnostics: suspend () -> String) {
         if (asking) return
         asking = true
         answer = null
+        backgroundHint = false
         scope.launch {
+            val hintJob = launch {
+                delay(BACKGROUND_HINT_MS)
+                if (asking) backgroundHint = true
+            }
+            var produced: String? = null
             try {
                 LlamaRunner.ask(
                     context = context,
                     question = questionText,
-                    diagnostics = diagnosticsText
+                    diagnostics = diagnostics(),
+                    maxDiagnosticsChars = LOG_TEXT_LIMIT
                 ).fold(
-                    onSuccess = { answer = it },
+                    onSuccess = {
+                        produced = it
+                        answer = it
+                    },
                     onFailure = { answer = "Не удалось получить ответ: ${it.message ?: it.javaClass.simpleName}" }
                 )
             } catch (e: CancellationException) {
                 throw e
             } finally {
+                hintJob.cancel()
+                backgroundHint = false
                 asking = false
+            }
+            produced?.let { text ->
+                if (!AppForeground.isForeground) AssistantNotifier.notifyAnswer(context, text)
             }
         }
     }
@@ -181,20 +208,48 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             answer = IDENTITY_ANSWER
             return
         }
-        ask(
-            questionText = q,
-            diagnosticsText = if (TECHNICAL_QUESTION.containsMatchIn(q)) diagnosticsFor(context, findings) else ""
-        )
+        ask(questionText = q) {
+            if (TECHNICAL_QUESTION.containsMatchIn(q)) {
+                diagnosticsFor(context, findings, logPeriod, errorsOnly = false)
+            } else {
+                ""
+            }
+        }
     }
 
     /** Разбор последней ошибки: полный контекст лога и находок, без ручного ввода вопроса. */
     fun askAboutLastError() {
         if (asking) return
         question = "Объясни последнюю ошибку из лога простыми словами и что сделать?"
-        ask(
-            questionText = question,
-            diagnosticsText = diagnosticsFor(context, findings, logChars = 2500, limit = 2500)
-        )
+        ask(questionText = question) {
+            diagnosticsFor(context, findings, logPeriod, errorsOnly = false, logChars = 2500, limit = 2500)
+        }
+    }
+
+    /** Все ошибки выбранного периода одним запросом. */
+    fun askAboutAllErrors() {
+        if (asking) return
+        val text = context.getString(R.string.assistant_question_errors)
+        question = text
+        ask(questionText = text) {
+            diagnosticsFor(
+                context, findings, logPeriod,
+                errorsOnly = true, logChars = LOG_TEXT_LIMIT, limit = LOG_TEXT_LIMIT
+            )
+        }
+    }
+
+    /** Весь хвост лога периода целиком — когда нужна общая картина. */
+    fun askAboutAllLogs() {
+        if (asking) return
+        val text = context.getString(R.string.assistant_question_all_logs)
+        question = text
+        ask(questionText = text) {
+            diagnosticsFor(
+                context, findings, logPeriod,
+                errorsOnly = false, logChars = LOG_TEXT_LIMIT, limit = LOG_TEXT_LIMIT
+            )
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -225,12 +280,33 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CheckCard(analyzing = analyzing, onCheck = ::runCheck)
+                CheckCard(
+                    analyzing = analyzing,
+                    period = logPeriod,
+                    onPeriodChange = { period ->
+                        logPeriod = period
+                        // Находки сразу пересчитываются за новый период.
+                        runCheck()
+                    },
+                    onCheck = ::runCheck
+                )
 
                 findings?.forEach { finding -> FindingCard(finding) }
 
                 OfflineAgentCard(
                     models = OfflineAgent.MODELS,
+                    tab = modelTab,
+                    onTabChange = { tab ->
+                        modelTab = tab
+                        // Чтобы кнопки скачивания не относились к модели из другой вкладки.
+                        if (!downloading && !OfflineAgent.modelById(selectedModelId).inTab(tab)) {
+                            OfflineAgent.MODELS.firstOrNull { it.inTab(tab) }?.let { model ->
+                                selectedModelId = model.id
+                                OfflineAgent.select(context, model.id)
+                                refreshModelState()
+                            }
+                        }
+                    },
                     selectedId = selectedModelId,
                     downloadedIds = downloadedIds,
                     modelBytes = modelBytes,
@@ -257,9 +333,12 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     question = question,
                     answer = answer,
                     asking = asking,
+                    backgroundHint = backgroundHint,
                     onQuestionChange = { question = it },
                     onAsk = ::askModel,
-                    onExplainLastError = ::askAboutLastError
+                    onExplainLastError = ::askAboutLastError,
+                    onSendAllErrors = ::askAboutAllErrors,
+                    onSendAllLogs = ::askAboutAllLogs
                 )
             }
         }
@@ -283,9 +362,11 @@ private val TECHNICAL_QUESTION = Regex(
     RegexOption.IGNORE_CASE
 )
 
-private fun diagnosticsFor(
+private suspend fun diagnosticsFor(
     context: android.content.Context,
     findings: List<AssistantFinding>?,
+    period: LogPeriod,
+    errorsOnly: Boolean,
     logChars: Int = 900,
     limit: Int = 1200
 ): String {
@@ -293,15 +374,18 @@ private fun diagnosticsFor(
     findings?.takeIf { it.isNotEmpty() }?.forEach { finding ->
         parts += "[${finding.severity}] ${finding.title}: ${finding.detail}. ${finding.hint}"
     }
-    runCatching {
-        val log = AppLog.logFile(context)
-        if (log.isFile) parts += "Лог:\n" + log.readText().takeLast(logChars)
-    }
+    val log = RulesAssistant.logTextFor(context, period, errorsOnly, logChars)
+    if (log.isNotBlank()) parts += "Лог:\n" + log
     return parts.joinToString("\n").take(limit)
 }
 
 @Composable
-private fun CheckCard(analyzing: Boolean, onCheck: () -> Unit) {
+private fun CheckCard(
+    analyzing: Boolean,
+    period: LogPeriod,
+    onPeriodChange: (LogPeriod) -> Unit,
+    onCheck: () -> Unit
+) {
     AssistantCard {
         Text(
             text = "Умная проверка",
@@ -309,11 +393,27 @@ private fun CheckCard(analyzing: Boolean, onCheck: () -> Unit) {
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = "Анализ последних ~200 КБ журнала, состояния туннеля и подписок. " +
+            text = "Анализ журнала за выбранный период, состояния туннеля и подписок. " +
                 "Работает офлайн, без модели.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Text(
+            text = stringResource(R.string.assistant_log_period_label),
+            style = MaterialTheme.typography.labelMedium
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LogPeriod.entries.forEach { option ->
+                FilterChip(
+                    selected = option == period,
+                    onClick = { onPeriodChange(option) },
+                    label = { Text(stringResource(logPeriodLabel(option))) }
+                )
+            }
+        }
         Button(onClick = onCheck, enabled = !analyzing, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.Refresh, contentDescription = null)
             Spacer(Modifier.width(8.dp))
@@ -323,6 +423,13 @@ private fun CheckCard(analyzing: Boolean, onCheck: () -> Unit) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
     }
+}
+
+private fun logPeriodLabel(period: LogPeriod): Int = when (period) {
+    LogPeriod.HOUR -> R.string.log_period_hour
+    LogPeriod.DAY -> R.string.log_period_day
+    LogPeriod.WEEK -> R.string.log_period_week
+    LogPeriod.ALL -> R.string.log_period_all
 }
 
 @Composable
@@ -364,6 +471,8 @@ private fun FindingCard(finding: AssistantFinding) {
 @Composable
 private fun OfflineAgentCard(
     models: List<AiModel>,
+    tab: ModelTab,
+    onTabChange: (ModelTab) -> Unit,
     selectedId: String,
     downloadedIds: Set<String>,
     modelBytes: Long,
@@ -388,7 +497,20 @@ private fun OfflineAgentCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        models.forEach { model ->
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ModelTab.entries.forEach { option ->
+                FilterChip(
+                    selected = option == tab,
+                    onClick = { onTabChange(option) },
+                    label = { Text(stringResource(modelTabLabel(option))) }
+                )
+            }
+        }
+
+        models.filter { it.inTab(tab) }.forEach { model ->
             val downloaded = model.id in downloadedIds
             val isSelected = model.id == selectedId
             Row(
@@ -436,6 +558,21 @@ private fun OfflineAgentCard(
                         text = model.note,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.model_requirements,
+                            model.ramGb,
+                            model.chip,
+                            model.freeMb
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.model_risk, model.risk),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
             }
@@ -501,9 +638,12 @@ private fun ModelChatCard(
     question: String,
     answer: String?,
     asking: Boolean,
+    backgroundHint: Boolean,
     onQuestionChange: (String) -> Unit,
     onAsk: () -> Unit,
-    onExplainLastError: () -> Unit
+    onExplainLastError: () -> Unit,
+    onSendAllErrors: () -> Unit,
+    onSendAllLogs: () -> Unit
 ) {
     AssistantCard {
         Text(
@@ -546,12 +686,33 @@ private fun ModelChatCard(
                 Text("Спросить")
             }
         }
+        if (asking && backgroundHint) {
+            Text(
+                text = stringResource(R.string.assistant_background_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        }
         OutlinedButton(
             onClick = onExplainLastError,
             enabled = available && !asking,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Разобрать последнюю ошибку")
+            Text(stringResource(R.string.assistant_explain_last_error))
+        }
+        OutlinedButton(
+            onClick = onSendAllErrors,
+            enabled = available && !asking,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(R.string.assistant_send_errors))
+        }
+        OutlinedButton(
+            onClick = onSendAllLogs,
+            enabled = available && !asking,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(R.string.assistant_send_all_logs))
         }
         answer?.let {
             Text(
@@ -596,6 +757,27 @@ private fun downloadProgressText(downloaded: Long, total: Long): String {
 
 private fun formatMb(bytes: Long): String =
     String.format(Locale.getDefault(), "%.1f МБ", bytes.toDouble() / (1024.0 * 1024.0))
+
+/** Вкладки моделей: рекомендованные — курируемая подборка из лёгких и тяжёлых. */
+private enum class ModelTab { RECOMMENDED, LIGHT, HEAVY }
+
+private fun AiModel.inTab(tab: ModelTab): Boolean = when (tab) {
+    ModelTab.RECOMMENDED -> recommended
+    ModelTab.LIGHT -> tier == ModelTier.LIGHT
+    ModelTab.HEAVY -> tier == ModelTier.HEAVY
+}
+
+private fun modelTabLabel(tab: ModelTab): Int = when (tab) {
+    ModelTab.RECOMMENDED -> R.string.model_tab_recommended
+    ModelTab.LIGHT -> R.string.model_tab_light
+    ModelTab.HEAVY -> R.string.model_tab_heavy
+}
+
+/** Через сколько честно сказать, что модель считает в фоне. */
+private const val BACKGROUND_HINT_MS = 3_000L
+
+/** Сколько символов лога отдаём модели: промпт всё равно обрежется в LlamaRunner. */
+private const val LOG_TEXT_LIMIT = 4_000
 
 
 

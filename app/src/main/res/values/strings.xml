@@ -209,6 +209,23 @@
     <string name="reset_in_progress">Сбрасываю…</string>
     <string name="assistant_open">Открыть помощника</string>
     <string name="assistant_open_note">Анализ блокировок по правилам и офлайн-агент</string>
+    <string name="assistant_log_period_label">Период журнала</string>
+    <string name="log_period_hour">1 час</string>
+    <string name="log_period_day">24 часа</string>
+    <string name="log_period_week">7 дней</string>
+    <string name="log_period_all">Всё</string>
+    <string name="assistant_explain_last_error">Разобрать последнюю ошибку</string>
+    <string name="assistant_send_errors">Отправить все ошибки на анализ</string>
+    <string name="assistant_send_all_logs">Отправить на анализ все логи</string>
+    <string name="assistant_question_errors">Объясни все ошибки и предупреждения из лога простыми словами и что сделать?</string>
+    <string name="assistant_question_all_logs">Проанализируй весь лог за период и скажи, что мешает подключению.</string>
+    <string name="assistant_background_hint">Модель считает в фоне. Можно свернуть приложение — пришлём уведомление с ответом.</string>
+    <string name="assistant_notify_title">Помощник BAR-COM</string>
+    <string name="model_tab_recommended">Рекомендованные</string>
+    <string name="model_tab_light">Лёгкие модели</string>
+    <string name="model_tab_heavy">Тяжёлые модели</string>
+    <string name="model_requirements">ОЗУ от %1$d ГБ · %2$s · на диске %3$d МБ</string>
+    <string name="model_risk">Риск на слабом телефоне: %1$s</string>
     <string name="logs_open_live">Логи в реальном времени</string>
     <string name="logs_path_label">Путь к файлу лога</string>
     <string name="logs_share">Поделиться логом</string>
@@ -218,6 +235,9 @@
     <string name="logs_share_failed">Не удалось поделиться логом</string>
     <string name="logs_clear_failed">Не удалось очистить лог</string>
     <string name="logs_share_subject">Лог X-BAR</string>
+    <string name="logs_retention_title">Хранить логи</string>
+    <string name="logs_retention_note">Старые записи удаляются автоматически</string>
+    <string name="logs_retention_days">%1$d дн.</string>
 
     <!-- провайдеры и главный экран -->
     <string name="connect_now">Подключиться</string>
@@ -357,6 +377,15 @@
     <string name="tunnel_mux_note">TCP %1$s · XUDP %2$s · QUIC %3$s</string>
     <string name="tunnel_fragment">Фрагментирование</string>
     <string name="tunnel_fragment_note">Дробить TLS-хендшейк</string>
+    <string name="tunnel_fragment_advanced">Расширенные параметры</string>
+    <string name="tunnel_fragment_packets">Packets</string>
+    <string name="tunnel_fragment_packets_note">tlshello, all или диапазон вида 1-3</string>
+    <string name="tunnel_fragment_length">Length</string>
+    <string name="tunnel_fragment_length_note">Длина фрагмента, например 100-200</string>
+    <string name="tunnel_fragment_interval">Interval</string>
+    <string name="tunnel_fragment_interval_note">Пауза между фрагментами в мс, например 10-20</string>
+    <string name="tunnel_fragment_from_subscription">Фрагментирование включено подпиской</string>
+    <string name="tunnel_fragment_from_subscription_note">Параметры приходят из подписки и переопределяют локальные</string>
     <string name="tunnel_inbounds">Inbounds</string>
     <string name="tunnel_inbounds_note">SOCKS %1$s · HTTP %2$s</string>
     <string name="tunnel_http_off">выкл</string>
