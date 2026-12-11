@@ -52,6 +52,16 @@ jobs:
       - name: Unit tests & assemble debug APK
         run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
 
+      - name: Verify Hysteria2 & AmneziaWG engines are packaged
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          # AmneziaWG живёт в libawg.so (AAR tools/awg-bridge), xray-core (Hysteria2) — в libgojni.so.
+          for so in lib/arm64-v8a/libawg.so lib/x86_64/libawg.so lib/arm64-v8a/libgojni.so; do
+            unzip -l "$apk" | grep -q " $so$" || { echo "::error::в APK нет $so"; exit 1; }
+          done
+          echo "libawg.so и libgojni.so на месте"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
