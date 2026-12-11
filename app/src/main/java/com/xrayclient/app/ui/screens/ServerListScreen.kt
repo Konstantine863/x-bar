@@ -71,6 +71,7 @@ import com.xrayclient.app.core.GroupPinger
 import com.xrayclient.app.core.RuntimeStatus
 import com.xrayclient.app.core.XrayCore
 import com.xrayclient.app.data.DataStoreManager
+import com.xrayclient.app.data.SettingsMerge
 import com.xrayclient.app.data.SubscriptionManager
 import com.xrayclient.app.data.toProvider
 import com.xrayclient.app.model.Features
@@ -118,16 +119,6 @@ private const val LOCAL_PROVIDER_ID = "local"
 private const val MANUAL_GROUP_TITLE = "Узлы"
 
 private val ConnectedColor = Color(0xFF2E7D32)
-
-/** ping-type из подписки → значение экрана «Пинг»; null — не передан. */
-private fun normalizePingMethod(raw: String?): String? = when (raw?.lowercase()) {
-    "tcp", "direct" -> "tcp"
-    "icmp" -> "icmp"
-    "tunnel" -> "tunnel"
-    "proxy-get", "get" -> "proxy-get"
-    "proxy", "proxy-head", "head" -> "proxy-head"
-    else -> null
-}
 
 /** ICMP-эхо системным ping; null — утилита недоступна или нет ответа. */
 private suspend fun icmpLatency(host: String, timeoutSec: Int): Long? = withContext(Dispatchers.IO) {
@@ -190,15 +181,15 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
     var deleteProviderTarget by remember { mutableStateOf<Provider?>(null) }
     var pendingConnect by remember { mutableStateOf<ConnectTarget?>(null) }
 
-    // Как мерить пинг: тип из экрана «Пинг» (подписка может переопределить).
-    var userPingMethod by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_METHOD) }
+    // Как мерить пинг: null — пользователь тип не выбирал (действует подписка или дефолт).
+    var userPingMethod by remember { mutableStateOf<String?>(null) }
     var userPingViaProxy by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_VIAPROXY) }
     var userPingTimeout by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_TIMEOUT) }
     var userPingUrl by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_URL) }
-    var userPingResult by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_RESULT) }
-    // Пользовательские настройки из экрана «Настройки» (подписка может их переопределять).
-    var userSortType by remember { mutableStateOf("without") }
-    var userCollapse by remember { mutableStateOf(true) }
+    var userPingResult by remember { mutableStateOf<String?>(null) }
+    // Пользовательские настройки из экрана «Настройки»; null — не выбраны, тогда работает подписка.
+    var userSortType by remember { mutableStateOf<String?>(null) }
+    var userCollapse by remember { mutableStateOf<Boolean?>(null) }
     var userPingOnOpen by remember { mutableStateOf(false) }
     var userPingOnStartup by remember { mutableStateOf(false) }
     var userPingOnConnect by remember { mutableStateOf(false) }
@@ -212,7 +203,8 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
     // Ручной детект двойного тапа: состояние живёт здесь, чтобы рекомпозиция строк его не сбрасывала.
     var lastTapKey by remember { mutableStateOf("") }
     var lastTapAt by remember { mutableStateOf(0L) }
-    var userAutoUpdateMinutes by remember { mutableStateOf(0) }
+    // null — интервал не задан пользователем (берётся из подписки).
+    var userAutoUpdateMinutes by remember { mutableStateOf<Int?>(null) }
     // Переопределения из режима разработчика.
     var devShowAll by remember { mutableStateOf(false) }
     var devShowDisabledProviders by remember { mutableStateOf(false) }
@@ -223,20 +215,20 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
     var devForceUpdateButton by remember { mutableStateOf(false) }
 
     suspend fun loadPrefs() {
-        userPingMethod = dataStoreManager.loadPingMethod()
+        userPingMethod = dataStoreManager.loadPingMethodOrNull()
         userPingViaProxy = dataStoreManager.loadPingViaProxyMode()
         userPingTimeout = dataStoreManager.loadPingTimeout()
         userPingUrl = dataStoreManager.loadPingUrl()
-        userPingResult = dataStoreManager.loadPingResult()
-        userSortType = dataStoreManager.loadSortType()
-        userCollapse = dataStoreManager.loadCollapse()
+        userPingResult = dataStoreManager.loadPingResultOrNull()
+        userSortType = dataStoreManager.loadSortTypeOrNull()
+        userCollapse = dataStoreManager.loadCollapseOrNull()
         userPingOnOpen = dataStoreManager.loadPingOnOpen()
         userPingOnStartup = dataStoreManager.loadPingOnStartup()
         userPingOnConnect = dataStoreManager.loadPingOnConnect()
         userPingOnUpdate = dataStoreManager.loadPingOnUpdate()
         hideConnectButton = dataStoreManager.loadHideConnectButton()
         pickedTargetKey = dataStoreManager.loadPickedTarget()
-        userAutoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutes()
+        userAutoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutesOrNull()
         devShowAll = dataStoreManager.loadDevShowAllFeatures()
         devShowDisabledProviders = dataStoreManager.loadDevShowDisabledProviders()
         devForceNodeList = dataStoreManager.loadDevForceNodeList()
@@ -260,11 +252,11 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         servers = dataStoreManager.loadServers()
         lastServerId = dataStoreManager.loadLastServerId()
         // subscriptions-collapse: подписка просит держать провайдеров свёрнутыми,
-        // если явно не передан subscriptions-expand-now. Иначе — выбор пользователя в настройках.
+        // если явно не передан subscriptions-expand-now. Явный выбор пользователя важнее подписки.
         val fromSub = loaded.mapNotNull {
             if (it.isParamEnabled(Managed.SUBSCRIPTIONS_COLLAPSE)) it.paramBool(Managed.SUBSCRIPTIONS_COLLAPSE) else null
         }.firstOrNull()
-        val collapse = (fromSub ?: userCollapse) && loaded.none {
+        val collapse = (userCollapse ?: fromSub ?: true) && loaded.none {
             it.isParamEnabled(Managed.SUBSCRIPTIONS_EXPAND_NOW) && it.paramBool(Managed.SUBSCRIPTIONS_EXPAND_NOW)
         }
         if (collapse && collapsedProviders.isEmpty()) {
@@ -628,24 +620,25 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         }
     }
 
-    // Автообновление: интервал берётся из подписки (Profile-Update-Interval),
-    // но пользователь может задать свой в настройках (0 — как в подписке).
+    // Автообновление: без явного выбора пользователя интервал берётся из подписки
+    // (Profile-Update-Interval); свой интервал пользователя подписка не перезаписывает.
     LaunchedEffect(providers, userAutoUpdateMinutes) {
-        val fromSubscription = providers
-            .filter { it.isFeatureEnabled(Features.AUTO_UPDATE) && it.updateIntervalMinutes > 0 }
-            .minOfOrNull { it.updateIntervalMinutes }
-        val interval = if (userAutoUpdateMinutes > 0) userAutoUpdateMinutes else fromSubscription
-        if (interval == null) return@LaunchedEffect
-        if (userAutoUpdateMinutes > 0 && providers.none { it.isFeatureEnabled(Features.AUTO_UPDATE) }) {
-            return@LaunchedEffect
-        }
-        AppLog.i(TAG, "[AUTO] автообновление каждые $interval мин (источник=${if (userAutoUpdateMinutes > 0) "настройки" else "подписка"})")
+        val interval = SettingsMerge.autoUpdateMinutes(
+            userAutoUpdateMinutes,
+            SettingsMerge.subscriptionAutoUpdateMinutes(providers)
+        )
+        if (interval <= 0) return@LaunchedEffect
+        val targets = providers.filter { SettingsMerge.providerAutoUpdates(it) && it.url.isNotBlank() }
+        if (targets.isEmpty()) return@LaunchedEffect
+        val userMinutes = userAutoUpdateMinutes
+        val userSet = userMinutes != null && userMinutes > 0
+        AppLog.i(TAG, "[AUTO] автообновление каждые $interval мин (источник=${if (userSet) "настройки" else "подписка"})")
         // Только пока экран на переднем плане: в фоне не будим сеть и не тратим батарею.
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 delay(interval * 60_000L)
-                providers.forEach { provider ->
-                    if (provider.url.isNotBlank() && provider.isFeatureEnabled(Features.AUTO_UPDATE)) {
+                targets.forEach { provider ->
+                    if (provider.url.isNotBlank() && SettingsMerge.providerAutoUpdates(provider)) {
                         AppLog.i(TAG, "[AUTO] обновляю провайдера ${provider.id}")
                         refreshingProviders = refreshingProviders + provider.id
                         try {
@@ -715,8 +708,12 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
             refreshingProviders = emptySet()
         }
         val representatives = nodes.groupBy { it.group }.toList()
-        // ping-type из подписки (proxy-head/proxy-get/tcp/icmp/tunnel) переопределяет выбор в настройках
-        val method = normalizePingMethod(provider.param(Managed.PING_TYPE)) ?: userPingMethod
+        // ping-type из подписки применяется, только если пользователь не выбрал тип в настройках.
+        val method = SettingsMerge.pingMethod(
+            userPingMethod,
+            provider.param(Managed.PING_TYPE),
+            DataStoreManager.DEFAULT_PING_METHOD
+        )
         val timeoutSeconds = userPingTimeout.toIntOrNull()?.coerceIn(5, 15) ?: 5
         val timeoutMs = timeoutSeconds * 1000
         val testUrl = userPingUrl.ifBlank { null }
@@ -1293,9 +1290,9 @@ private fun ProviderCard(
     onGroupSelect: (Server) -> Unit,
     onOpenUrl: (String) -> Unit,
     pingTestUrl: String = "",
-    userSortType: String = "without",
-    userPingResult: String = "time",
-    autoUpdateMinutes: Int = 0,
+    userSortType: String? = null,
+    userPingResult: String? = null,
+    autoUpdateMinutes: Int? = null,
     devShowAllFeatures: Boolean = false,
     devShowDisabledProviders: Boolean = false,
     devForceNodeList: Boolean = false,
@@ -1349,7 +1346,11 @@ private fun ProviderCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             // Мелкая строка «обновлено 23:08 · Обновление подписки: 1 ч» — под именем,
             // между названием и кнопками, чтобы не занимать отдельную строку карточки.
-            val interval = if (autoUpdateMinutes > 0) autoUpdateMinutes else provider.updateIntervalMinutes
+            // Интервал: явный выбор пользователя, иначе — из подписки (Profile-Update-Interval).
+            val interval = SettingsMerge.autoUpdateMinutes(
+                autoUpdateMinutes,
+                if (SettingsMerge.providerAutoUpdates(provider)) provider.updateIntervalMinutes else null
+            )
             val updatedText = if (provider.updatedAt > 0) {
                 stringResource(R.string.provider_updated, formatTime(provider.updatedAt))
             } else {
@@ -1551,23 +1552,25 @@ private fun ProviderCard(
                     !provider.isFeatureEnabled(Features.NODE_LIST) &&
                     !devForceNodeList
                 ) emptyList() else nodes.groupBy { it.group }.toList()
-                // Ключ подписки приоритетнее и применяется при каждом обновлении;
-                // ручной выбор в настройках работает, пока подписка молчит.
-                val subSort = provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)
-                    ?.lowercase()
-                    ?.takeIf { it == "alphabet" || it == "ping" || it == "without" }
-                val sortType = subSort ?: userSortType
+                // Явный выбор пользователя важнее подписки; «without» из подписки — дефолт,
+                // а не выбранный тип сортировки.
+                val sortType = SettingsMerge.sortType(
+                    userSortType,
+                    provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)
+                )
                 val groups = when (sortType) {
-                    "alphabet" -> groupsRaw.sortedBy { it.first.lowercase() }
-                    "ping" -> groupsRaw.sortedBy {
+                    SettingsMerge.SORT_ALPHABET -> groupsRaw.sortedBy { it.first.lowercase() }
+                    SettingsMerge.SORT_PING -> groupsRaw.sortedBy {
                         pings[XrayServiceManager.groupKey(provider.id, it.first)] ?: Long.MAX_VALUE
                     }
                     else -> groupsRaw
                 }
-                // режим «иконка»: подписка приоритетнее, иначе настройка из экрана «Пинг»
-                val subPingResult = provider.param(Managed.PING_RESULT)?.lowercase()
-                    ?.takeIf { provider.isParamEnabled(Managed.PING_RESULT) }
-                val pingAsIcon = (subPingResult ?: userPingResult) == "icon"
+                // режим «иконка»: выбор пользователя важнее подписки.
+                val pingAsIcon = SettingsMerge.pingResult(
+                    userPingResult,
+                    provider.param(Managed.PING_RESULT)?.takeIf { provider.isParamEnabled(Managed.PING_RESULT) },
+                    DataStoreManager.DEFAULT_PING_RESULT
+                ) == SettingsMerge.PING_RESULT_ICON
                 if (groups.isEmpty()) {
                     Text(
                         text = stringResource(R.string.no_servers),
