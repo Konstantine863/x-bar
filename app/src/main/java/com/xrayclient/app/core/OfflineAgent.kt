@@ -18,6 +18,9 @@ import java.net.URL
  * Локальная LLM для офлайн-режима: список моделей, выбор и скачивание.
  * Анализ правил (RulesAssistant) работает без модели.
  */
+/** Лёгкие — до 2 млрд параметров (слабые телефоны), тяжёлые — от 3 млрд. */
+enum class ModelTier { LIGHT, HEAVY }
+
 data class AiModel(
     val id: String,
     val name: String,
@@ -26,7 +29,14 @@ data class AiModel(
     val ramGb: Int,
     val note: String,
     val url: String,
-    val recommended: Boolean = false
+    val recommended: Boolean = false,
+    val tier: ModelTier = ModelTier.LIGHT,
+    /** Требование к чипу. */
+    val chip: String = "4 ядра, arm64",
+    /** Сколько места нужно освободить под файл модели, МБ. */
+    val freeMb: Int = sizeMb + 200,
+    /** Что будет, если телефон слабее требований. */
+    val risk: String = ""
 )
 
 object OfflineAgent {
@@ -36,7 +46,12 @@ object OfflineAgent {
     private const val BUFFER_BYTES = 64 * 1024
     private const val TIMEOUT_MS = 30_000
 
-    /** Модели GGUF, проверенные с llama.cpp; каждая качается отдельным файлом. */
+    /**
+     * Модели GGUF, проверенные с llama.cpp; каждая качается одним файлом.
+     * Все — семейства Qwen2.5: llama.cpp в APK запускается с ChatML-шаблоном Qwen2.5,
+     * поэтому другие семейства (Llama, Gemma, Phi) без смены шаблона отвечают мусором.
+     * 7B нет одиночным GGUF у Qwen, поэтому взяты сборки bartowski.
+     */
     val MODELS: List<AiModel> = listOf(
         AiModel(
             id = "qwen2.5-0.5b",
@@ -44,9 +59,25 @@ object OfflineAgent {
             params = "0,5 млрд",
             sizeMb = 470,
             ramGb = 2,
-            note = "Самая быстрая, для слабых телефонов. Отвечает коротко, иногда путается.",
+            note = "Самая быстрая, для слабых телефонов. Отвечает коротко.",
             url = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/" +
-                "qwen2.5-0.5b-instruct-q4_k_m.gguf?download=true"
+                "qwen2.5-0.5b-instruct-q4_k_m.gguf?download=true",
+            chip = "любой arm64, 4 ядра",
+            freeMb = 700,
+            risk = "На сложных вопросах путается и выдумывает — проверяйте ответ."
+        ),
+        AiModel(
+            id = "qwen2.5-coder-0.5b",
+            name = "Qwen2.5 Coder 0.5B",
+            params = "0,5 млрд",
+            sizeMb = 470,
+            ramGb = 2,
+            note = "Компактная модель для кода; лог VPN разбирает хуже обычной Qwen2.5.",
+            url = "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/" +
+                "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf?download=true",
+            chip = "любой arm64, 4 ядра",
+            freeMb = 700,
+            risk = "На бытовых вопросах слабее обычной 0.5B; на слабом телефоне всё равно путается."
         ),
         AiModel(
             id = "qwen2.5-1.5b",
@@ -57,7 +88,24 @@ object OfflineAgent {
             note = "Рекомендуется: понятные ответы и разбор лога за 5–10 секунд.",
             url = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/" +
                 "qwen2.5-1.5b-instruct-q4_k_m.gguf?download=true",
-            recommended = true
+            recommended = true,
+            chip = "arm64, 4+ ядра",
+            freeMb = 1600,
+            risk = "Меньше 4 ГБ ОЗУ: Android может закрыть приложение во время ответа."
+        ),
+        AiModel(
+            id = "qwen2.5-coder-1.5b",
+            name = "Qwen2.5 Coder 1.5B",
+            params = "1,5 млрд",
+            sizeMb = 1065,
+            ramGb = 4,
+            note = "Кодовый вариант 1.5B: быстрый, но под VPN-диагностику хуже.",
+            url = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/" +
+                "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf?download=true",
+            recommended = true,
+            chip = "arm64, 4+ ядра",
+            freeMb = 1500,
+            risk = "Меньше 4 ГБ ОЗУ: ответ может оборваться из-за нехватки памяти."
         ),
         AiModel(
             id = "qwen2.5-3b",
@@ -67,7 +115,55 @@ object OfflineAgent {
             ramGb = 6,
             note = "Лучшее качество для сложных вопросов, но медленнее и греет телефон.",
             url = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/" +
-                "qwen2.5-3b-instruct-q4_k_m.gguf?download=true"
+                "qwen2.5-3b-instruct-q4_k_m.gguf?download=true",
+            recommended = true,
+            tier = ModelTier.HEAVY,
+            chip = "arm64, 8 ядер",
+            freeMb = 2600,
+            risk = "Греет телефон, ответ 20–60 с; на 4 ГБ ОЗУ система может убить процесс."
+        ),
+        AiModel(
+            id = "qwen2.5-coder-3b",
+            name = "Qwen2.5 Coder 3B",
+            params = "3 млрд",
+            sizeMb = 2007,
+            ramGb = 6,
+            note = "Кодовый вариант 3B для технических вопросов и конфигов.",
+            url = "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/" +
+                "qwen2.5-coder-3b-instruct-q4_k_m.gguf?download=true",
+            tier = ModelTier.HEAVY,
+            chip = "arm64, 8 ядер",
+            freeMb = 2600,
+            risk = "На 4 ГБ ОЗУ не хватит памяти; разбор обычных логов хуже, чем у 3B Instruct."
+        ),
+        AiModel(
+            id = "qwen2.5-7b",
+            name = "Qwen2.5 7B",
+            params = "7 млрд",
+            sizeMb = 4466,
+            ramGb = 8,
+            note = "Максимальное качество ответов, только для флагманов.",
+            url = "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/" +
+                "Qwen2.5-7B-Instruct-Q4_K_M.gguf?download=true",
+            recommended = true,
+            tier = ModelTier.HEAVY,
+            chip = "флагманский arm64, 8 ядер",
+            freeMb = 5200,
+            risk = "Нужно 8+ ГБ ОЗУ и ~5 ГБ свободно, иначе Android убьёт процесс; ответ 1–3 мин."
+        ),
+        AiModel(
+            id = "qwen2.5-coder-7b",
+            name = "Qwen2.5 Coder 7B",
+            params = "7 млрд",
+            sizeMb = 4466,
+            ramGb = 8,
+            note = "Кодовый вариант 7B: лучший для разбора конфигов, самый тяжёлый.",
+            url = "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/" +
+                "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf?download=true",
+            tier = ModelTier.HEAVY,
+            chip = "флагманский arm64, 8 ядер",
+            freeMb = 5200,
+            risk = "Самый тяжёлый вариант: на телефоне с 6 ГБ ОЗУ почти наверняка не запустится."
         )
     )
 
