@@ -113,7 +113,9 @@ Every push to `main` and every pull request runs the [`ci.yml`](.github/workflow
 - **Instrumented smoke tests** — API 33 emulator: app start, «О приложении → Обновление → Проверить», `versionName == BuildConfig`.
 - **Upgrade check** — downloads the previous release APK, re-signs both APKs with a throwaway CI key, installs old → new with `adb install -r`, compares `versionName`, launches the app and fails on `FATAL EXCEPTION` / `ANR` in logcat.
 
-How work lands in `main`: every change gets its own short-lived branch (`feature/…`, `fix/…`) created from `main`, together with the `versionCode`/`versionName` bump in [`app/build.gradle.kts`](app/build.gradle.kts). The branch is pushed and opened as a pull request; `main` receives it only when all three jobs are green, so a red build never merges. A release is then a `vX.Y.Z` tag on the resulting commit in `main` plus a GitHub Release with the APK asset.
+How work lands in `main`: every change gets its own branch (`feature/…`, `fix/…`) created from `main`, together with the `versionCode`/`versionName` bump in [`app/build.gradle.kts`](app/build.gradle.kts). The branch is pushed and opened as a pull request; `main` receives it only when all three jobs are green, so a red build never merges. A release is then a `vX.Y.Z` tag on the resulting commit in `main` plus a GitHub Release with the APK asset.
+
+Merged branches are kept, not deleted: they are the history of the task and the state the change started from. Rolling back a bad merge is a new branch with `git revert -m 1 <merge-sha>`, a pull request and the usual green CI — never a force-push, never a rewrite of `main`. Rolling back a bad release means shipping the next patch tag from the reverted state; older tags and their APKs stay published.
 
 ## Install
 
