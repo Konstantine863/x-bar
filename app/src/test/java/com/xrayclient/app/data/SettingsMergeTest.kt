@@ -198,7 +198,7 @@ class SettingsMergeTest {
         val settings = SettingsMerge.settingsFromSubscription(
             providerParams(
                 mapOf(
-                    Managed.SUBSCRIPTIONS_SORT_TYPE to "without",
+                    Managed.SUBSCRIPTIONS_SORT_TYPE to "bogus",
                     Managed.PING_TYPE to "nonsense",
                     Managed.PING_RESULT to "bogus",
                     Managed.PER_APP_MODE to "unknown"
@@ -209,6 +209,17 @@ class SettingsMergeTest {
         assertNull(settings.pingMethod)
         assertNull(settings.pingResult)
         assertNull(settings.perAppMode)
+    }
+
+    @Test
+    fun `without from subscription selects no-sorting without showing it`() {
+        val settings = SettingsMerge.settingsFromSubscription(
+            providerParams(mapOf(Managed.SUBSCRIPTIONS_SORT_TYPE to "WITHOUT"))
+        )
+        // Переключатель встаёт на «Без сортировки»…
+        assertEquals(SettingsMerge.SORT_WITHOUT, settings.sortType)
+        // …но строкой «из подписки: without» это не показывается (баг 2).
+        assertNull(SettingsMerge.sortFromSubscription(null, "without"))
     }
 
     @Test
