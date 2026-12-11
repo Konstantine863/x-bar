@@ -24,6 +24,15 @@ private const val TAG = "XrayConfig"
 private const val PARAM_SNIFFING = "sniffing-enable"
 private const val PARAM_DNS_JSON = "dns-from-json-enable"
 
+/** Значения фрагментирования по умолчанию (совпадают с локальными настройками). */
+private const val DEFAULT_FRAGMENT_PACKETS = "tlshello"
+private const val DEFAULT_FRAGMENT_LENGTH = "100-200"
+private const val DEFAULT_FRAGMENT_INTERVAL = "10-20"
+
+/** Допустимые значения из подписки: числа/диапазоны и спецрежимы packets. */
+private val FRAGMENT_RANGE = Regex("""^\d{1,4}(?:-\d{1,4})?$""")
+private val FRAGMENT_PACKETS_VALUE = Regex("""^(?:\d{1,3}(?:-\d{1,3})?|tlshello|all)$""")
+
 /** Тег outbound'а с фрагментацией TLS-handshake (XRAY client). */
 private const val FRAGMENT_TAG = "fragment"
 
@@ -56,10 +65,22 @@ data class XraySettings(
     val lan: Boolean = false,
     val perAppMode: String = "off",
     val perAppList: Set<String> = emptySet(),
+    /** Пользователь сам выбрал per-app режим: параметры подписки его не перезаписывают. */
+    val perAppChosen: Boolean = false,
     val socksAuth: Boolean = false,
     val socksUser: String = "",
     val socksPass: String = "",
-    val routingUa: String = "chrome-android"
+    val routingUa: String = "chrome-android",
+    val fragmentPackets: String = DEFAULT_FRAGMENT_PACKETS,
+    val fragmentLength: String = DEFAULT_FRAGMENT_LENGTH,
+    val fragmentInterval: String = DEFAULT_FRAGMENT_INTERVAL
+)
+
+/** Итоговые параметры fragment-аутбаунда (подписка приоритетнее локальных). */
+data class FragmentConfig(
+    val packets: String = DEFAULT_FRAGMENT_PACKETS,
+    val length: String = DEFAULT_FRAGMENT_LENGTH,
+    val interval: String = DEFAULT_FRAGMENT_INTERVAL
 )
 
 /**
@@ -288,7 +309,8 @@ object XrayCore {
             root = withHttpInbound(root, httpInbound, settings.httpPort, sniff)
             if (sniff) root = withSniffing(root)
             if (!dnsJson && settings.dnsLocal) root = withDns(root, settings)
-            if (settings.fragment) root = withFragment(root)
+            val fragment = resolveFragmentConfig(settings, provider)
+            if (fragment != null) root = withFragment(root, fragment)
             root.toString()
         } catch (t: Throwable) {
             AppLog.e(TAG, "[PARAM] локальные настройки не применены, конфиг оставлен как есть", t)
@@ -393,11 +415,51 @@ object XrayCore {
     }
 
     /**
+     * Фрагментирование включается локальной настройкой или приходит из подписки
+     * (fragmentation-enable). Параметры подписки приоритетнее локальных; битые
+     * значения подписки игнорируются, чтобы не сломать конфиг ядра.
+     */
+    internal fun resolveFragmentConfig(settings: XraySettings, provider: Provider?): FragmentConfig? {
+        val fromSubscription = provider != null &&
+            provider.isParamEnabled(Managed.FRAGMENTATION_ENABLE) &&
+            provider.paramBool(Managed.FRAGMENTATION_ENABLE)
+        if (!settings.fragment && !fromSubscription) return null
+        return FragmentConfig(
+            packets = fragmentValue(
+                provider?.param(Managed.FRAGMENTATION_PACKETS),
+                settings.fragmentPackets,
+                FRAGMENT_PACKETS_VALUE,
+                DEFAULT_FRAGMENT_PACKETS
+            ),
+            length = fragmentValue(
+                provider?.param(Managed.FRAGMENTATION_LENGTH),
+                settings.fragmentLength,
+                FRAGMENT_RANGE,
+                DEFAULT_FRAGMENT_LENGTH
+            ),
+            interval = fragmentValue(
+                provider?.param(Managed.FRAGMENTATION_INTERVAL),
+                settings.fragmentInterval,
+                FRAGMENT_RANGE,
+                DEFAULT_FRAGMENT_INTERVAL
+            )
+        )
+    }
+
+    /** Значение из подписки, если оно непустое и проходит проверку формата; иначе локальное. */
+    private fun fragmentValue(raw: String?, local: String, allowed: Regex, fallback: String): String {
+        val trimmed = raw?.trim()
+        if (trimmed != null && trimmed.length <= 64 && allowed.matches(trimmed)) return trimmed
+        val localValue = local.trim()
+        return if (allowed.matches(localValue)) localValue else fallback
+    }
+
+    /**
      * Fragment (анти-DPI): freedom-аутбаунд с фрагментацией TLS-handshake подключается
      * как dialerProxy в streamSettings.sockopt прокси-аутбаунтов. Через routing не направляем:
      * правило inbound → fragment пустило бы трафик напрямую, мимо прокси.
      */
-    private fun withFragment(root: JsonObject): JsonObject {
+    internal fun withFragment(root: JsonObject, config: FragmentConfig): JsonObject {
         val outbounds = root["outbounds"] as? JsonArray ?: return root
         val kept = outbounds.filterNot { tagOf(it) == FRAGMENT_TAG }
         var chained = 0
@@ -421,13 +483,17 @@ object XrayCore {
             put("protocol", "freedom")
             put("settings", buildJsonObject {
                 put("fragment", buildJsonObject {
-                    put("packets", "tlshello")
-                    put("length", "100-200")
-                    put("interval", "10-20")
+                    put("packets", config.packets)
+                    put("length", config.length)
+                    put("interval", config.interval)
                 })
             })
         }
-        AppLog.i(TAG, "[FRAG] fragment-аутбаунд включён (tlshello 100-200/10-20), dialerProxy у $chained прокси")
+        AppLog.i(
+            TAG,
+            "[FRAG] fragment-аутбаунд включён (" +
+                "${config.packets} ${config.length}/${config.interval}), dialerProxy у $chained прокси"
+        )
         return JsonObject(root.toMutableMap().apply { put("outbounds", JsonArray(rewritten + fragment)) })
     }
 

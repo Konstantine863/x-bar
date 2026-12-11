@@ -66,7 +66,9 @@ fun SubscriptionMetadata.toProvider(url: String, previous: Provider? = null): Pr
         description = description?.takeIf { it.isNotBlank() } ?: previous?.description.orEmpty(),
         supportUrl = supportUrl?.takeIf { it.isNotBlank() } ?: previous?.supportUrl.orEmpty(),
         webPageUrl = webPageUrl?.takeIf { it.isNotBlank() } ?: previous?.webPageUrl.orEmpty(),
-        updateIntervalMinutes = (updateInterval ?: 0) * 60,
+        // Интервал из подписки; если заголовка нет — прежний (не терять автообновление при обновлении подписки).
+        // Явный Profile-Update-Interval: 0 выключает автообновление.
+        updateIntervalMinutes = updateInterval?.let { it * 60 } ?: previous?.updateIntervalMinutes ?: 0,
         updatedAt = System.currentTimeMillis(),
         upload = upload,
         download = download,
