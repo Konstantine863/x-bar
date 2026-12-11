@@ -74,6 +74,15 @@ class AwgConfigTest {
     }
 
     @Test
+    fun ipv6EndpointInBracketsIsSplit() {
+        val ipv6 = conf.replace("Endpoint = awg.example.com:51821", "Endpoint = [2001:db8::1]:51821")
+        val cfg = AwgConfig.parse(ipv6)!!
+        assertEquals("2001:db8::1", cfg.endpointHost)
+        assertEquals(51821, cfg.endpointPort)
+        assertTrue("endpoint=[2001:db8::1]:51821" in cfg.toUapi().lines())
+    }
+
+    @Test
     fun rejectsConfWithoutKeys() {
         assertNull(AwgConfig.parse("[Interface]\nAddress = 10.0.0.1/32\n"))
         assertNull(AwgConfig.parse("not a wireguard config"))

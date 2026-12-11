@@ -164,6 +164,24 @@ class SubscriptionLinkParsingTest {
     }
 
     @Test
+    fun `panel vless link with type hysteria becomes hysteria2 node`() = runBlocking {
+        // Панель отдаёт Hysteria2 как vless://…&type=hysteria&security=tls (реальный узел BAR-COM).
+        val link = "vless://198c97f3-f125-478d-97ae-f616b5db5970@ru-1.bar-com.ru:31245" +
+            "?encryption=none&type=hysteria&security=tls&sni=bar-com.ru&alpn=h3#TEST"
+        val server = manager.parseSubscription(link).first.single()
+
+        assertEquals(Protocol.Hysteria2, server.protocol)
+        assertEquals("ru-1.bar-com.ru", server.address)
+        assertEquals(31245, server.port)
+        assertEquals("198c97f3-f125-478d-97ae-f616b5db5970", server.password)
+        assertEquals("hysteria", server.network)
+        assertEquals("tls", server.tls)
+        assertEquals("bar-com.ru", server.sni)
+        assertEquals("h3", server.alpn)
+        assertEquals("TEST", server.name)
+    }
+
+    @Test
     fun `unsupported and unknown schemes are skipped`() = runBlocking {
         assertTrue(manager.parseSubscription("wireguard://x@h.example.com:51820").first.isEmpty())
         assertEquals(1, manager.skippedCount)
