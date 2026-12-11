@@ -51,6 +51,7 @@ import androidx.core.content.FileProvider
 import androidx.navigation.NavController
 import com.xrayclient.app.R
 import com.xrayclient.app.data.DataStoreManager
+import com.xrayclient.app.data.SettingsMerge
 import com.xrayclient.app.model.Features
 import com.xrayclient.app.model.Managed
 import com.xrayclient.app.model.Provider
@@ -69,6 +70,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TAG = "Settings"
+
+/** Варианты периода хранения логов в днях. */
+private val LOG_RETENTION_OPTIONS = listOf(1, 3, 7, 14, 30)
 private const val DEV_CODE = "68680648"
 private const val DEV_TAPS_REQUIRED = 10
 
@@ -212,12 +216,15 @@ private fun SettingsContent(
     var notifConnection by remember { mutableStateOf(false) }
     var notifDuration by remember { mutableStateOf(false) }
     var notifIp by remember { mutableStateOf(false) }
-    var pingMethod by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_METHOD) }
+    // null — пользователь тип пинга не выбирал (действует подписка или дефолт).
+    var pingMethod by remember { mutableStateOf<String?>(null) }
     var pingViaProxy by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_VIAPROXY) }
     var pingTimeout by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_TIMEOUT) }
-    var sortType by remember { mutableStateOf("without") }
+    // null — сортировка не выбрана пользователем.
+    var sortType by remember { mutableStateOf<String?>(null) }
     var collapse by remember { mutableStateOf(true) }
-    var autoUpdateMinutes by remember { mutableStateOf(0) }
+    // null — интервал не задан пользователем (брать из подписки).
+    var autoUpdateMinutes by remember { mutableStateOf<Int?>(null) }
     var pingOnOpen by remember { mutableStateOf(false) }
     var pingOnStartup by remember { mutableStateOf(false) }
     var pingOnConnect by remember { mutableStateOf(false) }
@@ -231,6 +238,10 @@ private fun SettingsContent(
     var muxXudp by remember { mutableStateOf("8") }
     var muxQuic by remember { mutableStateOf("skip") }
     var fragment by remember { mutableStateOf(false) }
+    var fragmentPackets by remember { mutableStateOf("tlshello") }
+    var fragmentLength by remember { mutableStateOf("100-200") }
+    var fragmentInterval by remember { mutableStateOf("10-20") }
+    var logRetentionDays by remember { mutableStateOf(AppLog.DEFAULT_RETENTION_DAYS) }
     var lan by remember { mutableStateOf(false) }
     var perAppMode by remember { mutableStateOf("off") }
     var perAppSelected by remember { mutableStateOf(0) }
@@ -308,12 +319,12 @@ private fun SettingsContent(
             notifDuration = lines.duration
             notifIp = lines.ip
         }
-        pingMethod = dataStoreManager.loadPingMethod()
+        pingMethod = dataStoreManager.loadPingMethodOrNull()
         pingViaProxy = dataStoreManager.loadPingViaProxyMode()
         pingTimeout = dataStoreManager.loadPingTimeout()
-        sortType = dataStoreManager.loadSortType()
+        sortType = dataStoreManager.loadSortTypeOrNull()
         collapse = dataStoreManager.loadCollapse()
-        autoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutes()
+        autoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutesOrNull()
         pingOnOpen = dataStoreManager.loadPingOnOpen()
         pingOnStartup = dataStoreManager.loadPingOnStartup()
         pingOnConnect = dataStoreManager.loadPingOnConnect()
@@ -327,6 +338,10 @@ private fun SettingsContent(
         muxXudp = dataStoreManager.loadMuxXudp()
         muxQuic = dataStoreManager.loadMuxQuic()
         fragment = dataStoreManager.loadFragment()
+        fragmentPackets = dataStoreManager.loadFragmentPackets()
+        fragmentLength = dataStoreManager.loadFragmentLength()
+        fragmentInterval = dataStoreManager.loadFragmentInterval()
+        logRetentionDays = dataStoreManager.loadLogRetentionDays()
         lan = dataStoreManager.loadLan()
         perAppMode = dataStoreManager.loadPerAppMode()
         perAppSelected = dataStoreManager.loadPerAppList().size
@@ -754,29 +769,37 @@ private fun SettingsContent(
 
                 if (transmittedKeys.isNotEmpty()) Divider()
 
-                // Сортировка провайдеров в списке (ключ подписки приоритетнее локального выбора).
-                val subSort = providers.firstNotNullOfOrNull { provider ->
+                // Сортировка провайдеров: явный выбор пользователя важнее подписки, а служебное
+                // «without» из подписки — не значение, а дефолт (в строке «из подписки» не показываем).
+                val subscriptionSort = providers.firstNotNullOfOrNull { provider ->
                     provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)
-                        ?.lowercase()
-                        ?.takeIf { it == "alphabet" || it == "ping" || it == "without" }
                 }
-                val effectiveSort = subSort ?: sortType
+                val subSort = SettingsMerge.sortFromSubscription(sortType, subscriptionSort)
+                val effectiveSort = SettingsMerge.sortType(sortType, subscriptionSort)
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Text(
                         text = stringResource(R.string.sort_title),
                         style = MaterialTheme.typography.bodyLarge
                     )
-                    if (subSort != null) {
+                    val subSortLabel = when (subSort) {
+                        SettingsMerge.SORT_ALPHABET -> R.string.sort_alphabet
+                        SettingsMerge.SORT_PING -> R.string.sort_ping
+                        else -> null
+                    }
+                    if (subSortLabel != null) {
                         Text(
-                            text = stringResource(R.string.param_from_subscription, subSort),
+                            text = stringResource(
+                                R.string.param_from_subscription,
+                                stringResource(subSortLabel)
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     listOf(
-                        "without" to R.string.sort_without,
-                        "alphabet" to R.string.sort_alphabet,
-                        "ping" to R.string.sort_ping
+                        SettingsMerge.SORT_WITHOUT to R.string.sort_without,
+                        SettingsMerge.SORT_ALPHABET to R.string.sort_alphabet,
+                        SettingsMerge.SORT_PING to R.string.sort_ping
                     ).forEach { (key, labelRes) ->
                         Row(
                             modifier = Modifier
@@ -821,8 +844,9 @@ private fun SettingsContent(
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            // null — пользователь ещё не выбирал: действует вариант «Из подписки» (0).
                             RadioButton(
-                                selected = autoUpdateMinutes == minutes,
+                                selected = (autoUpdateMinutes ?: 0) == minutes,
                                 onClick = {
                                     autoUpdateMinutes = minutes
                                     scope.launch { dataStoreManager.saveAutoUpdateMinutes(minutes) }
@@ -994,15 +1018,96 @@ private fun SettingsContent(
                     )
                 }
                 Divider()
+                val fragmentProvider = providers.firstOrNull { provider ->
+                    provider.isParamEnabled(Managed.FRAGMENTATION_ENABLE) &&
+                        provider.paramBool(Managed.FRAGMENTATION_ENABLE)
+                }
+                val fragmentFromSubscription = fragmentProvider != null
                 SettingsSwitchRow(
                     title = stringResource(R.string.tunnel_fragment),
-                    note = stringResource(R.string.tunnel_fragment_note),
-                    checked = fragment,
+                    note = if (fragmentFromSubscription) {
+                        stringResource(R.string.tunnel_fragment_from_subscription_note)
+                    } else {
+                        stringResource(R.string.tunnel_fragment_note)
+                    },
+                    checked = fragment || fragmentFromSubscription,
                     onCheckedChange = { checked ->
                         fragment = checked
                         scope.launch { dataStoreManager.saveFragment(checked) }
                     }
                 )
+                if (fragment || fragmentFromSubscription) {
+                    Divider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tunnel_fragment_advanced),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        val subPackets = fragmentProvider?.param(Managed.FRAGMENTATION_PACKETS)
+                        val subLength = fragmentProvider?.param(Managed.FRAGMENTATION_LENGTH)
+                        val subInterval = fragmentProvider?.param(Managed.FRAGMENTATION_INTERVAL)
+                        if (subPackets != null) {
+                            FragmentParamText(
+                                label = stringResource(R.string.tunnel_fragment_packets),
+                                value = subPackets
+                            )
+                        } else {
+                            TunnelTextField(
+                                label = stringResource(R.string.tunnel_fragment_packets),
+                                value = fragmentPackets,
+                                onValueChange = { value ->
+                                    fragmentPackets = value
+                                    scope.launch { dataStoreManager.saveFragmentPackets(value) }
+                                },
+                                keyboardType = KeyboardType.Text
+                            )
+                        }
+                        if (subLength != null) {
+                            FragmentParamText(
+                                label = stringResource(R.string.tunnel_fragment_length),
+                                value = subLength
+                            )
+                        } else {
+                            TunnelTextField(
+                                label = stringResource(R.string.tunnel_fragment_length),
+                                value = fragmentLength,
+                                onValueChange = { value ->
+                                    fragmentLength = value
+                                    scope.launch { dataStoreManager.saveFragmentLength(value) }
+                                },
+                                keyboardType = KeyboardType.Text
+                            )
+                        }
+                        if (subInterval != null) {
+                            FragmentParamText(
+                                label = stringResource(R.string.tunnel_fragment_interval),
+                                value = subInterval
+                            )
+                        } else {
+                            TunnelTextField(
+                                label = stringResource(R.string.tunnel_fragment_interval),
+                                value = fragmentInterval,
+                                onValueChange = { value ->
+                                    fragmentInterval = value
+                                    scope.launch { dataStoreManager.saveFragmentInterval(value) }
+                                },
+                                keyboardType = KeyboardType.Text
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.tunnel_fragment_packets_note) + ". " +
+                                stringResource(R.string.tunnel_fragment_length_note) + ". " +
+                                stringResource(R.string.tunnel_fragment_interval_note) + ".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 Divider()
                 SettingsNavigateRow(
                     title = stringResource(R.string.tunnel_inbounds),
@@ -1380,6 +1485,37 @@ private fun SettingsContent(
                         Text(stringResource(R.string.logs_clear))
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = stringResource(R.string.logs_retention_title),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.logs_retention_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LOG_RETENTION_OPTIONS.forEach { days ->
+                        FilterChip(
+                            selected = logRetentionDays == days,
+                            onClick = {
+                                logRetentionDays = days
+                                scope.launch {
+                                    dataStoreManager.saveLogRetentionDays(days)
+                                    AppLog.setRetentionDays(days)
+                                    AppLog.i(TAG, "хранение логов: $days дн.")
+                                }
+                            },
+                            label = { Text(stringResource(R.string.logs_retention_days, days)) }
+                        )
+                    }
+                }
             }
         }
             }
@@ -1558,6 +1694,16 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     ) {
         Column(content = content)
     }
+}
+
+/** Значение параметра фрагментирования из подписки: только показ, менять его нельзя. */
+@Composable
+private fun FragmentParamText(label: String, value: String) {
+    Text(
+        text = label + ": " + value + " — " + stringResource(R.string.tunnel_fragment_from_subscription),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.secondary
+    )
 }
 
 /** Строка с переключателем; без note — только заголовок и Switch. */
