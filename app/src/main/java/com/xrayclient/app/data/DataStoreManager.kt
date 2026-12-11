@@ -326,7 +326,14 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
 
     suspend fun savePingMethod(method: String) = saveStringPref(PING_METHOD_KEY, method)
 
-    suspend fun loadPingMethod(): String = stringPref(PING_METHOD_KEY, DEFAULT_PING_METHOD)
+    /** Тип пинга, выбранный пользователем; null — не выбирал (действует подписка или дефолт). */
+    suspend fun loadPingMethodOrNull(): String? {
+        val stored = context.dataStore.data.first()[PING_METHOD_KEY]
+        AppLog.d(TAG, "loadPingMethodOrNull -> ${stored ?: "не выбран"}")
+        return stored
+    }
+
+    suspend fun loadPingMethod(): String = loadPingMethodOrNull() ?: DEFAULT_PING_METHOD
 
     suspend fun savePingViaProxyMode(mode: String) = saveStringPref(PING_VIAPROXY_KEY, mode)
 
@@ -342,19 +349,28 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
 
     suspend fun savePingResult(result: String) = saveStringPref(PING_RESULT_KEY, result)
 
-    suspend fun loadPingResult(): String = stringPref(PING_RESULT_KEY, DEFAULT_PING_RESULT)
+    /** Вид результата пинга, выбранный пользователем; null — не выбирал. */
+    suspend fun loadPingResultOrNull(): String? {
+        val stored = context.dataStore.data.first()[PING_RESULT_KEY]
+        AppLog.d(TAG, "loadPingResultOrNull -> ${stored ?: "не выбран"}")
+        return stored
+    }
+
+    suspend fun loadPingResult(): String = loadPingResultOrNull() ?: DEFAULT_PING_RESULT
 
     suspend fun saveSortType(type: String) {
         AppLog.d(TAG, "saveSortType(\"$type\")")
         context.dataStore.edit { it[SORT_TYPE_KEY] = type }
     }
 
-    suspend fun loadSortType(): String {
+    /** Сортировка, выбранная пользователем; null — не выбирал. */
+    suspend fun loadSortTypeOrNull(): String? {
         val stored = context.dataStore.data.first()[SORT_TYPE_KEY]
-        val value = stored ?: DEFAULT_SORT_TYPE
-        AppLog.d(TAG, "loadSortType -> \"$value\"${if (stored == null) " (default)" else ""}")
-        return value
+        AppLog.d(TAG, "loadSortTypeOrNull -> ${stored ?: "не выбран"}")
+        return stored
     }
+
+    suspend fun loadSortType(): String = loadSortTypeOrNull() ?: DEFAULT_SORT_TYPE
 
     suspend fun saveCollapse(enabled: Boolean) {
         AppLog.d(TAG, "saveCollapse($enabled)")
@@ -367,8 +383,11 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         context.dataStore.edit { it[AUTO_UPDATE_MINUTES_KEY] = minutes }
     }
 
-    suspend fun loadAutoUpdateMinutes(): Int =
-        context.dataStore.data.first()[AUTO_UPDATE_MINUTES_KEY] ?: 0
+    /** Интервал, заданный пользователем; null — не задавал (брать из подписки). */
+    suspend fun loadAutoUpdateMinutesOrNull(): Int? =
+        context.dataStore.data.first()[AUTO_UPDATE_MINUTES_KEY]
+
+    suspend fun loadAutoUpdateMinutes(): Int = loadAutoUpdateMinutesOrNull() ?: 0
 
     suspend fun loadShowSubRules(): Boolean {
         val value = context.dataStore.data.first()[SHOW_SUB_RULES_KEY] ?: false
@@ -432,12 +451,11 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
 
     suspend fun loadDevForceUpdateButton(): Boolean = boolPref(DEV_FORCE_UPDATE_BUTTON_KEY, false)
 
-    suspend fun loadCollapse(): Boolean {
-        val stored = context.dataStore.data.first()[COLLAPSE_KEY]
-        val value = stored ?: true
-        AppLog.d(TAG, "loadCollapse -> $value${if (stored == null) " (default)" else ""}")
-        return value
-    }
+    /** Сворачивание провайдеров, выбранное пользователем; null — не выбирал (действует подписка). */
+    suspend fun loadCollapseOrNull(): Boolean? =
+        context.dataStore.data.first()[COLLAPSE_KEY]
+
+    suspend fun loadCollapse(): Boolean = loadCollapseOrNull() ?: true
 
     suspend fun savePingOnOpen(enabled: Boolean) {
         AppLog.d(TAG, "savePingOnOpen($enabled)")
@@ -565,7 +583,11 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
     suspend fun loadLan(): Boolean = boolPref(TUNNEL_LAN_KEY, false)
     suspend fun saveLan(value: Boolean) = saveBoolPref(TUNNEL_LAN_KEY, value)
 
-    suspend fun loadPerAppMode(): String = stringPref(TUNNEL_PER_APP_MODE_KEY, "off")
+    /** Режим «по приложениям», выбранный пользователем; null — не выбирал (действует подписка). */
+    suspend fun loadPerAppModeOrNull(): String? =
+        context.dataStore.data.first()[TUNNEL_PER_APP_MODE_KEY]
+
+    suspend fun loadPerAppMode(): String = loadPerAppModeOrNull() ?: "off"
     suspend fun savePerAppMode(value: String) = saveStringPref(TUNNEL_PER_APP_MODE_KEY, value)
 
     suspend fun loadPerAppList(): Set<String> =
@@ -824,11 +846,9 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             AUTO_START_KEY.name to loadAutoStart().toString(),
             WATCHDOG_KEY.name to loadWatchdogEnabled().toString(),
             PING_MODE_KEY.name to loadPingMode(),
-            PING_METHOD_KEY.name to loadPingMethod(),
             PING_VIAPROXY_KEY.name to loadPingViaProxyMode(),
             PING_TIMEOUT_KEY.name to loadPingTimeout(),
             PING_URL_KEY.name to loadPingUrl(),
-            PING_RESULT_KEY.name to loadPingResult(),
             MUX_KEY.name to loadMuxEnable().toString(),
             TUNNEL_SOCKS_PORT_KEY.name to loadSocksPort(),
             TUNNEL_HTTP_INBOUND_KEY.name to loadHttpInbound().toString(),
@@ -848,7 +868,6 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             TUNNEL_DNS_IP_KEY.name to loadDnsIp(),
             TUNNEL_DNS_DOH_KEY.name to loadDnsDoh(),
             TUNNEL_LAN_KEY.name to loadLan().toString(),
-            TUNNEL_PER_APP_MODE_KEY.name to loadPerAppMode(),
             TUNNEL_ROUTING_UA_KEY.name to loadRoutingUa(),
             BACKGROUND_MODE_KEY.name to loadBackgroundMode(),
             BACKGROUND_URI_KEY.name to loadBackgroundUri(),
@@ -860,9 +879,17 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             PING_ON_OPEN_KEY.name to loadPingOnOpen().toString(),
             PING_ON_STARTUP_KEY.name to loadPingOnStartup().toString(),
             PING_ON_CONNECT_KEY.name to loadPingOnConnect().toString(),
-            PING_ON_UPDATE_KEY.name to loadPingOnUpdate().toString(),
-            AUTO_UPDATE_MINUTES_KEY.name to loadAutoUpdateMinutes().toString()
-        )
+            PING_ON_UPDATE_KEY.name to loadPingOnUpdate().toString()
+        ).toMutableMap()
+        // Явный выбор пользователя: незаданные настройки в копию не пишем, иначе
+        // при восстановлении дефолт станет «выбором» и перебьёт значение из подписки.
+        loadPingMethodOrNull()?.let { settings[PING_METHOD_KEY.name] = it }
+        loadPingResultOrNull()?.let { settings[PING_RESULT_KEY.name] = it }
+        loadSortTypeOrNull()?.let { settings[SORT_TYPE_KEY.name] = it }
+        loadAutoUpdateMinutesOrNull()?.let { settings[AUTO_UPDATE_MINUTES_KEY.name] = it.toString() }
+        loadPerAppModeOrNull()?.let { settings[TUNNEL_PER_APP_MODE_KEY.name] = it }
+        loadPerAppList().takeIf { it.isNotEmpty() }
+            ?.let { settings[TUNNEL_PER_APP_LIST_KEY.name] = it.joinToString(",") }
         AppLog.d(TAG, "exportSettings: ${settings.size} настроек")
         return settings
     }
@@ -925,6 +952,9 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             TUNNEL_DNS_DOH_KEY.name -> saveDnsDoh(raw)
             TUNNEL_LAN_KEY.name -> saveLan(raw.toBooleanStrictOrNull() ?: return false)
             TUNNEL_PER_APP_MODE_KEY.name -> savePerAppMode(raw)
+            TUNNEL_PER_APP_LIST_KEY.name -> {
+                savePerAppList(raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet())
+            }
             TUNNEL_ROUTING_UA_KEY.name -> saveRoutingUa(raw)
             BACKGROUND_MODE_KEY.name -> saveBackgroundMode(raw)
             BACKGROUND_URI_KEY.name -> saveBackgroundUri(raw)
