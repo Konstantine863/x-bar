@@ -357,9 +357,10 @@ fun AppProxyScreen(onBack: () -> Unit) {
     val apps = remember { mutableStateListOf<AppEntry>() }
     val selected = remember { mutableStateListOf<String>() }
 
+    // Выключение режима не стирает выбранный список приложений: это данные пользователя,
+    // при повторном включении он должен остаться.
     fun persistMode(value: String) {
         mode = value
-        if (value == "off") selected.clear()
         scope.launch { ds.savePerAppMode(value) }
     }
 

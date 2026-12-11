@@ -108,6 +108,28 @@ class SubscriptionMetadataToProviderTest {
     }
 
     @Test
+    fun `missing update interval keeps previous one`() {
+        val previous = Provider(updateIntervalMinutes = 300)
+
+        // Обновление подписки без Profile-Update-Interval не должно обнулять интервал.
+        assertEquals(300, SubscriptionMetadata().toProvider("u", previous).updateIntervalMinutes)
+    }
+
+    @Test
+    fun `explicit update interval overrides previous one`() {
+        val previous = Provider(updateIntervalMinutes = 360)
+
+        assertEquals(120, SubscriptionMetadata(updateInterval = 2).toProvider("u", previous).updateIntervalMinutes)
+    }
+
+    @Test
+    fun `explicit zero interval disables auto update`() {
+        val previous = Provider(updateIntervalMinutes = 300)
+
+        assertEquals(0, SubscriptionMetadata(updateInterval = 0).toProvider("u", previous).updateIntervalMinutes)
+    }
+
+    @Test
     fun `transmitted features and params clear manual disabling`() {
         val previous = Provider(
             disabledFeatures = listOf("node_list", "banner"),
