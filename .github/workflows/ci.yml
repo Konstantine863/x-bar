@@ -1,9 +1,10 @@
 name: CI
 
 on:
+  # main — транк; работа в release/** проверяется pull request'ом. Push в release/** не дублирует
+  # прогон: два параллельных эмулятора на одном раннере душат друг друга (swiftshader, 30 с на кадр).
   push:
-    # main — транк, release/** — ветки подготовки релиза (в main попадают только через PR).
-    branches: [ main, 'release/**' ]
+    branches: [ main ]
   pull_request:
   workflow_dispatch:
 
