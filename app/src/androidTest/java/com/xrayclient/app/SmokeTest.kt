@@ -12,11 +12,14 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.xrayclient.app.update.UpdateManager
+import java.net.HttpURLConnection
+import java.net.URL
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -94,6 +97,10 @@ class SmokeTest {
 
     @Test
     fun updateCheckFromSettingsDoesNotFail() {
+        Assume.assumeTrue(
+            "api.github.com недоступен из этой сети — проверка сетевого пути апдейтера пропущена",
+            githubReleasesApiReachable(),
+        )
         ActivityScenario.launch(MainActivity::class.java).use {
             assertTrue(
                 "Главный экран не появился в UIAutomator за 30 с",
@@ -139,6 +146,25 @@ class SmokeTest {
             info.versionName,
         )
     }
+
+    /**
+     * Доступен ли GitHub Releases API из текущей сети. На CI эгресс к api.github.com
+     * бывает закрыт или отдаёт 403 (лимит на общий IP раннера) — тогда тест
+     * сетевого пути не падает, а помечается пропущенным.
+     */
+    private fun githubReleasesApiReachable(): Boolean = runCatching {
+        val conn = (URL("https://api.github.com/repos/Konstantine863/x-bar/releases/latest")
+            .openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("User-Agent", "X-BAR-tests")
+        }
+        try {
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrDefault(false)
 
     /** Ищет текст, пролистывая экран настроек вверх (контент ниже). */
     private fun scrollToExactText(text: String, maxSwipes: Int = 20): UiObject2? {
