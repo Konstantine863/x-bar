@@ -828,6 +828,10 @@ private fun SettingsContent(
                         text = stringResource(R.string.auto_update_interval),
                         style = MaterialTheme.typography.bodyLarge
                     )
+                    // Значение из подписки может не совпадать с пунктами списка:
+                    // тогда действует «Из подписки» (интервал берётся из Profile-Update-Interval).
+                    val autoInterval = autoUpdateMinutes
+                        ?.takeIf { it == 15 || it == 60 || it == 240 } ?: 0
                     listOf(
                         0 to R.string.auto_interval_from_sub,
                         15 to R.string.auto_interval_15,
@@ -846,7 +850,7 @@ private fun SettingsContent(
                         ) {
                             // null — пользователь ещё не выбирал: действует вариант «Из подписки» (0).
                             RadioButton(
-                                selected = (autoUpdateMinutes ?: 0) == minutes,
+                                selected = autoInterval == minutes,
                                 onClick = {
                                     autoUpdateMinutes = minutes
                                     scope.launch { dataStoreManager.saveAutoUpdateMinutes(minutes) }

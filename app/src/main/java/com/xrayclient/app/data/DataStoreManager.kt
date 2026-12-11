@@ -479,7 +479,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             "[SUB] настройки из подписки: sort=${settings.sortType}, ping=${settings.pingMethod}," +
                 " ping-result=${settings.pingResult}, collapse=${settings.collapse}," +
                 " ping-onopen=${settings.pingOnOpen}, per-app=${settings.perAppMode}," +
-                " apps=${settings.perAppList?.size}"
+                " apps=${settings.perAppList?.size}, auto=${settings.autoUpdateMinutes}"
         )
         settings.sortType?.let { saveSortType(it) }
         settings.pingMethod?.let { savePingMethod(it) }
@@ -488,6 +488,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         settings.pingOnOpen?.let { savePingOnOpen(it) }
         settings.perAppMode?.let { savePerAppMode(it) }
         settings.perAppList?.let { savePerAppList(it) }
+        settings.autoUpdateMinutes?.let { saveAutoUpdateMinutes(it) }
     }
 
     /** Пинг всех провайдеров при запуске приложения. По умолчанию выключен. */
