@@ -103,7 +103,8 @@ object SettingsMerge {
         val collapse: Boolean? = null,
         val pingOnOpen: Boolean? = null,
         val perAppMode: String? = null,
-        val perAppList: Set<String>? = null
+        val perAppList: Set<String>? = null,
+        val autoUpdateMinutes: Int? = null
     )
 
     /**
@@ -129,6 +130,8 @@ object SettingsMerge {
             ?.split(',')
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
-            ?.toSet()
+            ?.toSet(),
+        // Interval из подписки (Profile-Update-Interval, часы → минуты).
+        autoUpdateMinutes = subscriptionAutoUpdateMinutes(listOf(provider))
     )
 }
