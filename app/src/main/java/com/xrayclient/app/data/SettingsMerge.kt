@@ -33,6 +33,16 @@ object SettingsMerge {
     fun subscriptionSort(raw: String?): String? =
         raw?.trim()?.lowercase()?.takeIf { it == SORT_ALPHABET || it == SORT_PING }
 
+    /**
+     * Сортировка из подписки для применения к сохранённым настройкам: «без сортировки»
+     * тоже значение (переключатель встаёт на «Без сортировки»), а вот строка
+     * «из подписки: …» для него не показывается — см. [sortFromSubscription].
+     */
+    fun subscriptionSortValue(raw: String?): String? {
+        val value = raw?.trim()?.lowercase() ?: return null
+        return if (value in SORT_TYPES) value else null
+    }
+
     /** Действующая сортировка: явный выбор пользователя важнее подписки. */
     fun sortType(userChoice: String?, subscription: String?): String =
         userChoice?.takeIf { it in SORT_TYPES } ?: subscriptionSort(subscription) ?: SORT_WITHOUT
@@ -101,7 +111,7 @@ object SettingsMerge {
      * поэтому значения подписки переживают выбор пользователя, сделанный между обновлениями.
      */
     fun settingsFromSubscription(provider: Provider): SubscriptionSettings = SubscriptionSettings(
-        sortType = subscriptionSort(provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)),
+        sortType = subscriptionSortValue(provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)),
         pingMethod = subscriptionPingMethod(provider.param(Managed.PING_TYPE)),
         pingResult = provider.param(Managed.PING_RESULT)
             ?.takeIf { provider.isParamEnabled(Managed.PING_RESULT) }
