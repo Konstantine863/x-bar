@@ -140,4 +140,29 @@ class SubscriptionJsonParsingTest {
         assertEquals(emptyList<Any>(), manager.parseJsonConfigs("[1,2]").first)
         assertEquals(0, manager.skippedCount)
     }
+
+    @Test
+    fun `panel hysteria outbound keeps auth and salamander obfs`() {
+        // Так Hysteria2 приходит в JSON-подписке: vless-outbound + транспорт hysteria.
+        val json = """
+            {"remarks":"TEST","outbounds":[{"protocol":"vless","tag":"proxy",
+              "settings":{"vnext":[{"address":"ru-1.bar-com.ru","port":31245,"users":[{"id":"198c97f3"}]}]},
+              "streamSettings":{"network":"hysteria","security":"tls",
+                "tlsSettings":{"serverName":"bar-com.ru","alpn":["h3"]},
+                "hysteriaSettings":{"version":2,"auth":"3f59f949"},
+                "finalmask":{"udp":[{"type":"salamander","settings":{"password":"mask-pass"}}]}}}]}
+        """.trimIndent()
+
+        val server = manager.parseJsonConfigs(json).first.single()
+
+        assertEquals(0, manager.skippedCount)
+        assertEquals("hysteria", server.network)
+        assertEquals("tls", server.tls)
+        assertEquals("bar-com.ru", server.sni)
+        // auth из hysteriaSettings подставляется, когда в link-полях его нет.
+        assertEquals("3f59f949", server.password)
+        assertEquals("salamander", server.obfs)
+        assertEquals("mask-pass", server.obfsPassword)
+        assertTrue(server.streamJson.contains("hysteriaSettings"))
+    }
 }
