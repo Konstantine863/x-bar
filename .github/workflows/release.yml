@@ -33,7 +33,7 @@ jobs:
           git checkout --detach FETCH_HEAD
 
       # Название релиза — только номер версии ("1.0.12"), без префиксов и описаний.
-      # Описание живёт в release notes, которые генерируются из коммитов.
+      # Описание живёт в docs/releases/v<версия>.md: разделы «Что нового», файлы, сборка.
       - name: Resolve version
         id: version
         if: startsWith(github.ref, 'refs/tags/')
@@ -110,6 +110,15 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "X-BAR-${version_name}.apk"
           ls -l "X-BAR-${version_name}.apk"
 
+      # Тело релиза берём из файла: короткие разделы «что нового», файлы и сборка.
+      - name: Check release notes
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          test -f "$notes" || { echo "::error::нет $notes — добавьте описание релиза"; exit 1; }
+          grep -q "^## " "$notes" || { echo "::error::$notes пуст — нужен раздел «что нового»"; exit 1; }
+
       - name: Publish GitHub Release
         if: inputs.dry_run != true
         uses: softprops/action-gh-release@v2
@@ -117,5 +126,5 @@ jobs:
           name: ${{ steps.version.outputs.name }}
           tag_name: ${{ github.ref_name }}
           files: X-BAR-*.apk
-          generate_release_notes: true
+          body_path: docs/releases/${{ github.ref_name }}.md
           fail_on_unmatched_files: true
