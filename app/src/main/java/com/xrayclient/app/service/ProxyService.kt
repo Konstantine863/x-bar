@@ -706,6 +706,8 @@ class ProxyService : VpnService() {
             muxXudp = ds.loadMuxXudp().toIntOrNull() ?: DEFAULT_MUX_CONCURRENCY,
             muxQuic = normalizeMuxQuic(ds.loadMuxQuic()),
             lan = ds.loadLan(),
+            // Явный выбор пользователя в «Прокси для приложений»: ключ появляется только по его действию.
+            perAppChosen = ds.loadPerAppModeOrNull() != null,
             perAppMode = ds.loadPerAppMode(),
             perAppList = ds.loadPerAppList(),
             socksAuth = ds.loadSocksAuth(),
@@ -736,7 +738,8 @@ class ProxyService : VpnService() {
         } else {
             settings
         }
-        val providerPerApp = provider != null && provider.isParamEnabled(Managed.PER_APP_MODE)
+        // per-app из подписки применяем, только если пользователь ничего не выбирал: явный выбор не перезаписываем.
+        val providerPerApp = provider != null && provider.isParamEnabled(Managed.PER_APP_MODE) && !settings.perAppChosen
         val settingsAllowList = !providerPerApp &&
             safeSettings.perAppMode.trim().lowercase() == "on" &&
             safeSettings.perAppList.isNotEmpty()

@@ -51,6 +51,7 @@ import androidx.core.content.FileProvider
 import androidx.navigation.NavController
 import com.xrayclient.app.R
 import com.xrayclient.app.data.DataStoreManager
+import com.xrayclient.app.data.SettingsMerge
 import com.xrayclient.app.model.Features
 import com.xrayclient.app.model.Managed
 import com.xrayclient.app.model.Provider
@@ -212,12 +213,15 @@ private fun SettingsContent(
     var notifConnection by remember { mutableStateOf(false) }
     var notifDuration by remember { mutableStateOf(false) }
     var notifIp by remember { mutableStateOf(false) }
-    var pingMethod by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_METHOD) }
+    // null — пользователь тип пинга не выбирал (действует подписка или дефолт).
+    var pingMethod by remember { mutableStateOf<String?>(null) }
     var pingViaProxy by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_VIAPROXY) }
     var pingTimeout by remember { mutableStateOf(DataStoreManager.DEFAULT_PING_TIMEOUT) }
-    var sortType by remember { mutableStateOf("without") }
+    // null — сортировка не выбрана пользователем.
+    var sortType by remember { mutableStateOf<String?>(null) }
     var collapse by remember { mutableStateOf(true) }
-    var autoUpdateMinutes by remember { mutableStateOf(0) }
+    // null — интервал не задан пользователем (брать из подписки).
+    var autoUpdateMinutes by remember { mutableStateOf<Int?>(null) }
     var pingOnOpen by remember { mutableStateOf(false) }
     var pingOnStartup by remember { mutableStateOf(false) }
     var pingOnConnect by remember { mutableStateOf(false) }
@@ -308,12 +312,12 @@ private fun SettingsContent(
             notifDuration = lines.duration
             notifIp = lines.ip
         }
-        pingMethod = dataStoreManager.loadPingMethod()
+        pingMethod = dataStoreManager.loadPingMethodOrNull()
         pingViaProxy = dataStoreManager.loadPingViaProxyMode()
         pingTimeout = dataStoreManager.loadPingTimeout()
-        sortType = dataStoreManager.loadSortType()
+        sortType = dataStoreManager.loadSortTypeOrNull()
         collapse = dataStoreManager.loadCollapse()
-        autoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutes()
+        autoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutesOrNull()
         pingOnOpen = dataStoreManager.loadPingOnOpen()
         pingOnStartup = dataStoreManager.loadPingOnStartup()
         pingOnConnect = dataStoreManager.loadPingOnConnect()
@@ -754,29 +758,37 @@ private fun SettingsContent(
 
                 if (transmittedKeys.isNotEmpty()) Divider()
 
-                // Сортировка провайдеров в списке (ключ подписки приоритетнее локального выбора).
-                val subSort = providers.firstNotNullOfOrNull { provider ->
+                // Сортировка провайдеров: явный выбор пользователя важнее подписки, а служебное
+                // «without» из подписки — не значение, а дефолт (в строке «из подписки» не показываем).
+                val subscriptionSort = providers.firstNotNullOfOrNull { provider ->
                     provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)
-                        ?.lowercase()
-                        ?.takeIf { it == "alphabet" || it == "ping" || it == "without" }
                 }
-                val effectiveSort = subSort ?: sortType
+                val subSort = SettingsMerge.sortFromSubscription(sortType, subscriptionSort)
+                val effectiveSort = SettingsMerge.sortType(sortType, subscriptionSort)
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Text(
                         text = stringResource(R.string.sort_title),
                         style = MaterialTheme.typography.bodyLarge
                     )
-                    if (subSort != null) {
+                    val subSortLabel = when (subSort) {
+                        SettingsMerge.SORT_ALPHABET -> R.string.sort_alphabet
+                        SettingsMerge.SORT_PING -> R.string.sort_ping
+                        else -> null
+                    }
+                    if (subSortLabel != null) {
                         Text(
-                            text = stringResource(R.string.param_from_subscription, subSort),
+                            text = stringResource(
+                                R.string.param_from_subscription,
+                                stringResource(subSortLabel)
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     listOf(
-                        "without" to R.string.sort_without,
-                        "alphabet" to R.string.sort_alphabet,
-                        "ping" to R.string.sort_ping
+                        SettingsMerge.SORT_WITHOUT to R.string.sort_without,
+                        SettingsMerge.SORT_ALPHABET to R.string.sort_alphabet,
+                        SettingsMerge.SORT_PING to R.string.sort_ping
                     ).forEach { (key, labelRes) ->
                         Row(
                             modifier = Modifier
@@ -821,8 +833,9 @@ private fun SettingsContent(
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            // null — пользователь ещё не выбирал: действует вариант «Из подписки» (0).
                             RadioButton(
-                                selected = autoUpdateMinutes == minutes,
+                                selected = (autoUpdateMinutes ?: 0) == minutes,
                                 onClick = {
                                     autoUpdateMinutes = minutes
                                     scope.launch { dataStoreManager.saveAutoUpdateMinutes(minutes) }
