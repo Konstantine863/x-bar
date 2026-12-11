@@ -170,6 +170,8 @@ app/src/main/java/com/xrayclient/app/
 
 Older releases and tags were removed after 1.0.3; the full history lives in git ([all releases](https://github.com/Konstantine863/x-bar/releases)). Release APKs are attached to GitHub releases; the repository itself does not track binaries. Tags follow `vMAJOR.MINOR.PATCH`; the in-app updater turns the tag into a version code (`major * 10000 + minor * 100 + patch`).
 
+Publishing a release is one command: push the tag. [`release.yml`](.github/workflows/release.yml) then verifies that the tag equals `versionName` in `app/build.gradle.kts`, builds the signed release APK with the key from repository secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), checks the signature with `apksigner`, uploads `X-BAR-<version>.apk` and creates the GitHub Release with generated notes. The signing key must stay the same as for already installed builds — otherwise the updater refuses to install the new APK over the old one.
+
 ## Update check
 
 `UpdateManager` (in `app/src/main/java/com/xrayclient/app/update/`) checks this repository's latest release:
