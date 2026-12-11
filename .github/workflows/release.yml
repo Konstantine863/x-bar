@@ -6,6 +6,11 @@ on:
   push:
     tags: [ 'v*.*.*' ]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Собрать и проверить подпись, но не публиковать релиз'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -48,6 +53,7 @@ jobs:
       # Тег и versionName обязаны совпадать: in-app апдейтер сравнивает версию тега
       # (major*10000 + minor*100 + patch) с BuildConfig.VERSION_CODE.
       - name: Check tag matches versionName
+        if: inputs.dry_run != true
         run: |
           set -euo pipefail
           version_name=$(sed -n 's/^ *versionName *= *"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
@@ -90,6 +96,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | head -3
 
       - name: Name the asset
+        if: inputs.dry_run != true
         run: |
           set -euo pipefail
           version_name="${GITHUB_REF_NAME#v}"
@@ -97,6 +104,7 @@ jobs:
           ls -l "X-BAR-${version_name}.apk"
 
       - name: Publish GitHub Release
+        if: inputs.dry_run != true
         uses: softprops/action-gh-release@v2
         with:
           name: X-BAR ${{ github.ref_name }}
