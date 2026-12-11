@@ -469,6 +469,27 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         return value
     }
 
+    /**
+     * Применяет настройки, переданные подпиской: переданные ключи перезаписывают
+     * сохранённые, отсутствующие — не трогают (остаётся последнее применённое значение).
+     */
+    suspend fun applySubscriptionSettings(settings: SettingsMerge.SubscriptionSettings) {
+        AppLog.i(
+            TAG,
+            "[SUB] настройки из подписки: sort=${settings.sortType}, ping=${settings.pingMethod}," +
+                " ping-result=${settings.pingResult}, collapse=${settings.collapse}," +
+                " ping-onopen=${settings.pingOnOpen}, per-app=${settings.perAppMode}," +
+                " apps=${settings.perAppList?.size}"
+        )
+        settings.sortType?.let { saveSortType(it) }
+        settings.pingMethod?.let { savePingMethod(it) }
+        settings.pingResult?.let { savePingResult(it) }
+        settings.collapse?.let { saveCollapse(it) }
+        settings.pingOnOpen?.let { savePingOnOpen(it) }
+        settings.perAppMode?.let { savePerAppMode(it) }
+        settings.perAppList?.let { savePerAppList(it) }
+    }
+
     /** Пинг всех провайдеров при запуске приложения. По умолчанию выключен. */
     suspend fun savePingOnStartup(enabled: Boolean) {
         AppLog.d(TAG, "savePingOnStartup($enabled)")

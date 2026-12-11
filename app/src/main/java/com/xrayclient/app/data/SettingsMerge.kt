@@ -1,15 +1,17 @@
 package com.xrayclient.app.data
 
 import com.xrayclient.app.model.Features
+import com.xrayclient.app.model.Managed
 import com.xrayclient.app.model.Provider
 
 /**
  * Правила слияния пользовательских настроек со значениями подписки.
  *
- * Пользовательское значение хранится в DataStore как есть, а «пользователь не выбирал» —
- * это отсутствие ключа (`null`). Поэтому дефолт и значение из подписки не затирают выбор:
- * подписка заполняет только незаданные настройки, а служебные значения
- * (`without`, неизвестные типы) применять нельзя.
+ * Подписка — источник истины: при каждом обновлении переданные ею ключи
+ * перезаписывают сохранённые настройки (см. [settingsFromSubscription]).
+ * Ключ, который подписка перестала передавать, оставляет последнее применённое
+ * значение — не дефолт. Служебные значения (`without`, неизвестные типы)
+ * применять нельзя: это дефолт, а не значение.
  *
  * Модуль чистый (без Android): правила покрываются юнит-тестами.
  */
@@ -79,4 +81,44 @@ object SettingsMerge {
     /** Действующий интервал в минутах: 0 и null у пользователя значат «как в подписке». */
     fun autoUpdateMinutes(userChoice: Int?, subscription: Int?): Int =
         userChoice?.takeIf { it > 0 } ?: subscription?.takeIf { it > 0 } ?: 0
+
+    /**
+     * Настройки, переданные подпиской: `null` — ключ не передан, значит действует
+     * последнее применённое значение (а не дефолт).
+     */
+    data class SubscriptionSettings(
+        val sortType: String? = null,
+        val pingMethod: String? = null,
+        val pingResult: String? = null,
+        val collapse: Boolean? = null,
+        val pingOnOpen: Boolean? = null,
+        val perAppMode: String? = null,
+        val perAppList: Set<String>? = null
+    )
+
+    /**
+     * Что подписка передала в этот раз. Применяется к DataStore на каждом обновлении,
+     * поэтому значения подписки переживают выбор пользователя, сделанный между обновлениями.
+     */
+    fun settingsFromSubscription(provider: Provider): SubscriptionSettings = SubscriptionSettings(
+        sortType = subscriptionSort(provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)),
+        pingMethod = subscriptionPingMethod(provider.param(Managed.PING_TYPE)),
+        pingResult = provider.param(Managed.PING_RESULT)
+            ?.takeIf { provider.isParamEnabled(Managed.PING_RESULT) }
+            ?.trim()?.lowercase()?.takeIf { it in PING_RESULTS },
+        collapse = provider.param(Managed.SUBSCRIPTIONS_COLLAPSE)
+            ?.takeIf { provider.isParamEnabled(Managed.SUBSCRIPTIONS_COLLAPSE) }
+            ?.let { provider.paramBool(Managed.SUBSCRIPTIONS_COLLAPSE) },
+        pingOnOpen = provider.param(Managed.SUBSCRIPTION_PING_ON_OPEN)
+            ?.takeIf { provider.isParamEnabled(Managed.SUBSCRIPTION_PING_ON_OPEN) }
+            ?.let { provider.paramBool(Managed.SUBSCRIPTION_PING_ON_OPEN) },
+        perAppMode = provider.param(Managed.PER_APP_MODE)
+            ?.takeIf { provider.isParamEnabled(Managed.PER_APP_MODE) }
+            ?.trim()?.lowercase()?.takeIf { it == "on" || it == "bypass" || it == "off" },
+        perAppList = provider.param(Managed.PER_APP_LIST)
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+    )
 }
