@@ -1317,6 +1317,12 @@ private fun ProviderCard(
         !provider.paramBool(Managed.PROXY_ENABLE)
     val hideSettings = provider.isParamEnabled(Managed.HIDE_SETTINGS) &&
         provider.paramBool(Managed.HIDE_SETTINGS) && !devShowAllFeatures
+    // Подписка запретила сворачивание — шеврона нет и карточка не сворачивается.
+    val collapseLocked = provider.isParamEnabled(Managed.SUBSCRIPTIONS_COLLAPSE) &&
+        !provider.paramBool(Managed.SUBSCRIPTIONS_COLLAPSE)
+    // Подписка закрепила провайдера — открепить нельзя.
+    val pinLocked = provider.isParamEnabled(Managed.SUBSCRIPTION_PIN) &&
+        provider.paramBool(Managed.SUBSCRIPTION_PIN)
     var jsonText by remember { mutableStateOf<String?>(null) }
     var jsonTitle by remember { mutableStateOf("") }
     var jsonCount by remember { mutableStateOf(0) }
@@ -1374,17 +1380,21 @@ private fun ProviderCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle)
+                    .clickable(enabled = !collapseLocked, onClick = onToggle)
                     .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CompactIconButton(
-                    onClick = onToggle,
-                    icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = stringResource(
-                        if (expanded) R.string.collapse_provider else R.string.expand_provider
+                if (!collapseLocked) {
+                    CompactIconButton(
+                        onClick = onToggle,
+                        icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = stringResource(
+                            if (expanded) R.string.collapse_provider else R.string.expand_provider
+                        )
                     )
-                )
+                } else {
+                    Spacer(modifier = Modifier.width(10.dp))
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = headerTitle,
@@ -1423,6 +1433,7 @@ private fun ProviderCard(
                         onPing = onPing,
                         onRefresh = onRefresh,
                         onPin = onPin,
+                        pinLocked = pinLocked,
                         onMenuClick = { menuExpanded = true }
                     )
                     ProviderMenu(
@@ -1430,6 +1441,7 @@ private fun ProviderCard(
                         provider = provider,
                         canMoveUp = canMoveUp,
                         canMoveDown = canMoveDown,
+                        pinLocked = pinLocked,
                         onDismiss = { menuExpanded = false },
                         onAction = onMenuAction,
                         devShowAllFeatures = devShowAllFeatures
@@ -1642,7 +1654,8 @@ private fun CompactIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     tint: Color = Color.Unspecified,
-    loading: Boolean = false
+    loading: Boolean = false,
+    enabled: Boolean = true
 ) {
     val scheme = MaterialTheme.colorScheme
     Box(
@@ -1651,7 +1664,7 @@ private fun CompactIconButton(
             .size(38.dp)
             .clip(CircleShape)
             .background(scheme.primary.copy(alpha = 0.12f))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         if (loading) {
@@ -1663,7 +1676,11 @@ private fun CompactIconButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (tint == Color.Unspecified) scheme.primary else tint,
+                tint = when {
+                    !enabled -> scheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    tint == Color.Unspecified -> scheme.primary
+                    else -> tint
+                },
                 modifier = Modifier.size(21.dp)
             )
         }
@@ -1679,6 +1696,7 @@ private fun ProviderHeaderActions(
     onPing: () -> Unit,
     onRefresh: () -> Unit,
     onPin: () -> Unit,
+    pinLocked: Boolean,
     onMenuClick: () -> Unit
 ) {
     // Кнопки остаются на месте во время работы: пинг можно прервать обновлением и наоборот.
@@ -1698,6 +1716,7 @@ private fun ProviderHeaderActions(
     }
     CompactIconButton(
         onClick = onPin,
+        enabled = !pinLocked,
         icon = Icons.Default.PushPin,
         contentDescription = stringResource(
             if (provider.pinned) R.string.provider_menu_unpin else R.string.provider_menu_pin
@@ -1721,6 +1740,7 @@ private fun ProviderMenu(
     provider: Provider,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
+    pinLocked: Boolean = false,
     onDismiss: () -> Unit,
     onAction: (ProviderMenuAction) -> Unit,
     devShowAllFeatures: Boolean = false
@@ -1767,6 +1787,7 @@ private fun ProviderMenu(
                     }
                 )
             },
+            enabled = !pinLocked,
             onClick = {
                 onDismiss()
                 onAction(ProviderMenuAction.PIN)
