@@ -1,6 +1,7 @@
 package com.xrayclient.app.data
 
 import com.xrayclient.app.model.Features
+import com.xrayclient.app.model.Managed
 import com.xrayclient.app.model.Provider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,9 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Правила слияния пользовательских настроек и подписки: явный выбор пользователя
- * не перезаписывается, незаданное заполняется из подписки, служебный «without»
- * в UI не попадает. Без Android: чистая логика.
+ * Правила настроек из подписки: переданные ключи применяются на каждом обновлении,
+ * отсутствующие оставляют последнее значение, служебный «without» в UI не попадает.
+ * Между обновлениями действует выбор пользователя. Без Android: чистая логика.
  */
 class SettingsMergeTest {
 
@@ -147,5 +148,81 @@ class SettingsMergeTest {
             )
         )
         assertFalse(SettingsMerge.providerAutoUpdates(provider(interval = 0)))
+    }
+
+    // ------------------------------------------- настройки из подписки на обновлении
+
+    private fun providerParams(
+        params: Map<String, String>,
+        disabled: List<String> = emptyList()
+    ) = Provider(id = "p", url = "https://sub", title = "sub", params = params, disabledParams = disabled)
+
+    @Test
+    fun `subscription settings carry every transmitted key`() {
+        val settings = SettingsMerge.settingsFromSubscription(
+            providerParams(
+                mapOf(
+                    Managed.SUBSCRIPTIONS_SORT_TYPE to "Ping",
+                    Managed.PING_TYPE to "icmp",
+                    Managed.PING_RESULT to "icon",
+                    Managed.SUBSCRIPTIONS_COLLAPSE to "false",
+                    Managed.SUBSCRIPTION_PING_ON_OPEN to "true",
+                    Managed.PER_APP_MODE to "On",
+                    Managed.PER_APP_LIST to "com.a, com.b ,,com.c"
+                )
+            )
+        )
+        assertEquals(SettingsMerge.SORT_PING, settings.sortType)
+        assertEquals("icmp", settings.pingMethod)
+        assertEquals(SettingsMerge.PING_RESULT_ICON, settings.pingResult)
+        assertEquals(false, settings.collapse)
+        assertEquals(true, settings.pingOnOpen)
+        assertEquals("on", settings.perAppMode)
+        assertEquals(setOf("com.a", "com.b", "com.c"), settings.perAppList)
+    }
+
+    @Test
+    fun `missing subscription keys stay null so last applied value survives`() {
+        val settings = SettingsMerge.settingsFromSubscription(providerParams(emptyMap()))
+        assertNull(settings.sortType)
+        assertNull(settings.pingMethod)
+        assertNull(settings.pingResult)
+        assertNull(settings.collapse)
+        assertNull(settings.pingOnOpen)
+        assertNull(settings.perAppMode)
+        assertNull(settings.perAppList)
+    }
+
+    @Test
+    fun `service values from subscription are not applied to settings`() {
+        val settings = SettingsMerge.settingsFromSubscription(
+            providerParams(
+                mapOf(
+                    Managed.SUBSCRIPTIONS_SORT_TYPE to "without",
+                    Managed.PING_TYPE to "nonsense",
+                    Managed.PING_RESULT to "bogus",
+                    Managed.PER_APP_MODE to "unknown"
+                )
+            )
+        )
+        assertNull(settings.sortType)
+        assertNull(settings.pingMethod)
+        assertNull(settings.pingResult)
+        assertNull(settings.perAppMode)
+    }
+
+    @Test
+    fun `manually disabled subscription key is not applied`() {
+        val settings = SettingsMerge.settingsFromSubscription(
+            providerParams(
+                mapOf(
+                    Managed.PING_RESULT to "icon",
+                    Managed.SUBSCRIPTIONS_COLLAPSE to "false"
+                ),
+                disabled = listOf(Managed.PING_RESULT, Managed.SUBSCRIPTIONS_COLLAPSE)
+            )
+        )
+        assertNull(settings.pingResult)
+        assertNull(settings.collapse)
     }
 }

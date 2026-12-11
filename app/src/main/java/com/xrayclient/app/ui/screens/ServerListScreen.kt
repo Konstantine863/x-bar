@@ -474,6 +474,12 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                     savedId,
                     parsed.map { it.copy(providerId = savedId) }
                 )
+                // Подписка — источник истины: её значения перезаписывают сохранённые
+                // настройки при каждом обновлении, затем UI перечитывает их.
+                dataStoreManager.applySubscriptionSettings(
+                    SettingsMerge.settingsFromSubscription(provider)
+                )
+                loadPrefs()
                 AppLog.i(
                     TAG,
                     "[UI] подписка применена: providerId=$savedId, узлов=${parsed.size}, skipped=${subscriptionManager.skippedCount}"
