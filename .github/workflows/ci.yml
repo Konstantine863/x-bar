@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    # main — транк, release/** — ветки подготовки релиза (в main попадают только через PR).
+    branches: [ main, 'release/**' ]
   pull_request:
   workflow_dispatch:
 
