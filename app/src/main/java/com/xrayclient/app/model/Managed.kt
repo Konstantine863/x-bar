@@ -62,6 +62,12 @@ object Managed {
     const val X_HWID_NOT_SUPPORTED = "x-hwid-not-supported"
     const val X_HWID_LIMIT = "x-hwid-max-devices-reached"
 
+    // Фрагментирование TLS-handshake из app-management подписки.
+    const val FRAGMENTATION_ENABLE = "fragmentation-enable"
+    const val FRAGMENTATION_LENGTH = "fragmentation-length"
+    const val FRAGMENTATION_INTERVAL = "fragmentation-interval"
+    const val FRAGMENTATION_PACKETS = "fragmentation-packets"
+
     /** Параметры, которые приложение применяет (для них показываем переключатель в настройках). */
     val APPLIED = listOf(
         ANNOUNCE,
@@ -145,7 +151,11 @@ object Managed {
         PROVIDER_ID_KEY,
         X_HWID_ACTIVE,
         X_HWID_NOT_SUPPORTED,
-        X_HWID_LIMIT
+        X_HWID_LIMIT,
+        FRAGMENTATION_ENABLE,
+        FRAGMENTATION_LENGTH,
+        FRAGMENTATION_INTERVAL,
+        FRAGMENTATION_PACKETS
     )
 
     /** Человекочитаемые подписи для настроек. */
