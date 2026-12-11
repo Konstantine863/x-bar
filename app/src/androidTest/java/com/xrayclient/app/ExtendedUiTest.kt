@@ -147,14 +147,19 @@ class ExtendedUiTest {
             awaitAppWindow()
             openSettings()
             categories.forEach { (header, content) ->
-                val headerObject = ensureVisibleText(header)
-                assertNotNull("Не найден раздел настроек «$header»", headerObject)
-                headerObject!!.click()
-                device.waitForIdle(300)
-                assertNotNull(
-                    "Раздел «$header» не раскрылся: не появился «$content»",
-                    ensureVisibleText(content),
-                )
+                // Клик по ноде, найденной после прокрутки, иногда попадает в устаревшую ноду:
+                // раздел остаётся свёрнутым, и поиск контента крутит список вхолостую. Повторяем.
+                var attempt = 0
+                while (true) {
+                    val headerObject = ensureVisibleText(header)
+                    assertNotNull("Не найден раздел настроек «$header»", headerObject)
+                    headerObject!!.click()
+                    device.waitForIdle(300)
+                    if (ensureVisibleText(content, timeoutMs = 6_000) != null) break
+                    if (++attempt >= 2) throw AssertionError(
+                        "Раздел «$header» не раскрылся: не появился «$content» (2 клика)",
+                    )
+                }
                 // Сворачиваем обратно: иначе список удлиняется и следующие заголовки уезжают.
                 ensureVisibleText(header)?.click()
                 device.waitForIdle(300)
