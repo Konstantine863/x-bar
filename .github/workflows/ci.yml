@@ -52,6 +52,21 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Ветка версии называется как версия: v1.0.12 поднимает versionName 1.0.12.
+      # Расхождение ловим до тестов, иначе тег после merge не совпадёт с APK (и апдейтер уедет).
+      - name: Check branch name matches versionName
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'v')
+        run: |
+          set -euo pipefail
+          branch="${GITHUB_HEAD_REF}"
+          [[ "$branch" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::ветка $branch: ожидается имя vMAJOR.MINOR.PATCH"; exit 1; }
+          version_name=$(sed -n 's/^ *versionName *= *"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          if [ "$branch" != "v${version_name}" ]; then
+            echo "::error::ветка $branch, а versionName ${version_name} — подними версию в app/build.gradle.kts до ${branch#v}"
+            exit 1
+          fi
+          echo "ветка $branch = versionName $version_name"
+
       - name: Unit tests & assemble debug APK
         run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
 
