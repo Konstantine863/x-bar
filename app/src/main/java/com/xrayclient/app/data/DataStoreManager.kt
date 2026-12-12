@@ -11,8 +11,12 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.xrayclient.app.model.Provider
 import com.xrayclient.app.model.Server
+import com.xrayclient.app.ui.tv.TvMode
+import com.xrayclient.app.ui.tv.TvModeSetting
 import com.xrayclient.app.util.AppLog
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -89,6 +93,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         private val TUNNEL_PER_APP_LIST_KEY = stringSetPreferencesKey("tunnel_per_app_list")
         private val TUNNEL_ROUTING_UA_KEY = stringPreferencesKey("tunnel_routing_ua")
         private val SHOW_SUB_RULES_KEY = booleanPreferencesKey("show_subscription_rules")
+        private val TV_MODE_KEY = stringPreferencesKey("tv_mode")
 
         // Режим разработчика и переопределения интерфейса.
         val DEV_MODE_KEY = booleanPreferencesKey("dev_mode")
@@ -203,6 +208,19 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         AppLog.d(TAG, "loadVpnMode -> $value${if (stored == null) " (default)" else ""}")
         return value
     }
+
+    /** Настройка «Режим ТВ»: auto по умолчанию, телефон без изменений. */
+    val tvMode: Flow<TvModeSetting> = context.dataStore.data.map { prefs ->
+        TvMode.parse(prefs[TV_MODE_KEY])
+    }
+
+    suspend fun saveTvMode(setting: TvModeSetting) {
+        AppLog.d(TAG, "saveTvMode(" + TvMode.serialize(setting) + ")")
+        context.dataStore.edit { it[TV_MODE_KEY] = TvMode.serialize(setting) }
+    }
+
+    suspend fun loadTvMode(): TvModeSetting =
+        TvMode.parse(context.dataStore.data.first()[TV_MODE_KEY])
 
     suspend fun saveTheme(name: String) {
         AppLog.d(TAG, "saveTheme(\"$name\")")
