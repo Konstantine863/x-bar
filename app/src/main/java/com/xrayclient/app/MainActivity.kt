@@ -12,7 +12,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.tween
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -57,15 +56,55 @@ import com.xrayclient.app.ui.theme.backgroundStyleOf
 import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
 
     private var pendingUrl by mutableStateOf<String?>(null)
     private val dataStoreManager by lazy { DataStoreManager(applicationContext) }
 
+    private data class InitialAppearance(
+        val darkMode: Boolean = false,
+        val themeName: String = ThemeManager.getAllThemes().first().name,
+        val fontScale: Float = 1f,
+        val textColor: Int? = null,
+        val menuTextColor: Int? = null,
+        val background: BackgroundStyle = BackgroundStyle.Default
+    )
+
+    /** Читает сохранённое оформление до super.onCreate: первый кадр Compose сразу в нужной теме. */
+    private fun loadInitialAppearance(): InitialAppearance = runCatching {
+        runBlocking {
+            InitialAppearance(
+                darkMode = dataStoreManager.loadDarkMode(),
+                themeName = dataStoreManager.loadTheme()
+                    .takeIf { ThemeManager.getThemeByName(it) != null }
+                    ?: ThemeManager.getAllThemes().first().name,
+                fontScale = dataStoreManager.loadFontScale(),
+                textColor = dataStoreManager.loadTextColor().takeIf { it != -1 },
+                menuTextColor = dataStoreManager.loadMenuTextColor().takeIf { it != -1 },
+                background = backgroundStyleOf(
+                    mode = dataStoreManager.loadBackgroundMode(),
+                    uri = dataStoreManager.loadBackgroundUri(),
+                    dim = dataStoreManager.loadBackgroundDim(),
+                    blur = dataStoreManager.loadBackgroundBlur()
+                )
+            )
+        }
+    }.getOrElse { e ->
+        AppLog.w(TAG, "[UI] не удалось прочитать оформление, старт с настройками по умолчанию", e)
+        InitialAppearance()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val initialAppearance = loadInitialAppearance()
+        val initialDark = initialAppearance.darkMode ||
+            ThemeManager.getThemeByName(initialAppearance.themeName)?.isDark == true
+        // Тема из манифеста тёмная (холодный splash без белой вспышки); для сохранённой
+        // светлой темы переключаем окно на светлое до super.onCreate.
+        setTheme(if (initialDark) R.style.Theme_XrayClient else R.style.Theme_XrayClient_Light)
         super.onCreate(savedInstanceState)
-        AppLog.i(TAG, "[UI] MainActivity.onCreate, savedInstanceState=${savedInstanceState != null}")
+        AppLog.i(TAG, "[UI] MainActivity.onCreate, savedInstanceState=${savedInstanceState != null}, initialDark=$initialDark, theme=${initialAppearance.themeName}")
 
         if (savedInstanceState == null) {
             handleIntent(intent)
@@ -86,30 +125,12 @@ class MainActivity : ComponentActivity() {
         }.onFailure { AppLog.w(TAG, "[UI] не удалось обновить привязку плитки", it) }
 
         setContent {
-            val systemDark = isSystemInDarkTheme()
-            var darkMode by remember { mutableStateOf(systemDark) }
-            var themeName by remember { mutableStateOf(ThemeManager.getAllThemes().first().name) }
-            var background by remember { mutableStateOf<BackgroundStyle>(BackgroundStyle.Default) }
-            var fontScale by remember { mutableStateOf(1f) }
-            var textColor by remember { mutableStateOf<Int?>(null) }
-            var menuTextColor by remember { mutableStateOf<Int?>(null) }
-
-            LaunchedEffect(Unit) {
-                darkMode = dataStoreManager.loadDarkMode()
-                val savedTheme = dataStoreManager.loadTheme()
-                if (savedTheme.isNotBlank() && ThemeManager.getThemeByName(savedTheme) != null) {
-                    themeName = savedTheme
-                }
-                fontScale = dataStoreManager.loadFontScale()
-                textColor = dataStoreManager.loadTextColor().takeIf { it != -1 }
-                menuTextColor = dataStoreManager.loadMenuTextColor().takeIf { it != -1 }
-                background = backgroundStyleOf(
-                    mode = dataStoreManager.loadBackgroundMode(),
-                    uri = dataStoreManager.loadBackgroundUri(),
-                    dim = dataStoreManager.loadBackgroundDim(),
-                    blur = dataStoreManager.loadBackgroundBlur()
-                )
-            }
+            var darkMode by remember { mutableStateOf(initialAppearance.darkMode) }
+            var themeName by remember { mutableStateOf(initialAppearance.themeName) }
+            var background by remember { mutableStateOf(initialAppearance.background) }
+            var fontScale by remember { mutableStateOf(initialAppearance.fontScale) }
+            var textColor by remember { mutableStateOf(initialAppearance.textColor) }
+            var menuTextColor by remember { mutableStateOf(initialAppearance.menuTextColor) }
 
             val tvSetting by dataStoreManager.tvMode.collectAsState(initial = TvModeSetting.AUTO)
             val tvActive = TvMode.effective(tvSetting, tvDevice)
