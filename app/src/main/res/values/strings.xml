@@ -590,10 +590,39 @@
     <string name="update_auto_note">Проверять обновления при запуске (не чаще раза в 6 часов)</string>
     <string name="update_prefetch_title">Предзагрузка обновлений</string>
     <string name="update_prefetch_note">Скачивать новую версию сразу после проверки</string>
+    <string name="tv_update_recommend">Рекомендуем установить новую версию</string>
+    <string name="tv_update_progress">Загрузка… %1$d%%</string>
+
+    <!-- Режим ТВ -->
+    <string name="tv_mode_section">Режим ТВ</string>
+    <string name="tv_mode_auto">Авто</string>
+    <string name="tv_mode_auto_desc">Включать на приставках и телевизорах, на телефоне — обычный вид</string>
+    <string name="tv_mode_on">Всегда</string>
+    <string name="tv_mode_on_desc">Крупные элементы и управление пультом на любом устройстве</string>
+    <string name="tv_mode_off">Никогда</string>
+    <string name="tv_mode_off_desc">Обычный телефонный интерфейс даже на ТВ</string>
+    <string name="share_subscription">Поделиться</string>
+    <string name="share_by_qr">По QR-коду</string>
+    <string name="share_by_json">По JSON-файлу</string>
+    <string name="share_subscription_title">Передача подписки на TV</string>
+    <string name="share_subscription_subtitle">Выберите способ передачи подписки на TV-приставку</string>
+    <string name="share_success">Подписка отправлена на TV</string>
+    <string name="share_error_unreachable">TV недоступен в этой сети</string>
+    <string name="share_error_token_expired">Срок действия кода истёк</string>
+    <string name="share_error_generic">Ошибка передачи подписки</string>
+    <string name="share_json_created">JSON-файл создан</string>
+    <string name="share_same_wifi">Оба устройства должны быть подключены к одной сети Wi-Fi</string>
+    <string name="tv_providers_title">ПРОВАЙДЕРЫ</string>
+    <string name="tv_providers_hint">Управление провайдерами — кнопка «⋮» или меню на пульте</string>
+    <string name="tv_servers_groups_title">Сервера</string>
+    <string name="tv_best_by_ping">Лучший по пингу</string>
+    <string name="tv_group_nodes">Группа · %1$d узлов</string>
+    <string name="tv_provider_meta">%1$d узлов · обновлён %2$s</string>
+    <string name="tv_footer_connect">Подключить</string>
+    <string name="tv_footer_disconnect">Отключить</string>
+    <string name="tv_provider_updated">обновлён %1$s</string>
+    <string name="tv_footer_columns">Колонки</string>
+    <string name="tv_footer_actions">Действия</string>
+    <string name="tv_footer_ok">OK</string>
 </resources>
-
-
-
-
-
 

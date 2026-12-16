@@ -58,6 +58,9 @@ import com.xrayclient.app.model.Provider
 import com.xrayclient.app.ui.components.GradientTitle
 import com.xrayclient.app.ui.components.XrayBackground
 import com.xrayclient.app.ui.theme.BackgroundStyle
+import com.xrayclient.app.ui.tv.LocalTvMode
+import com.xrayclient.app.ui.tv.TvModeSetting
+import com.xrayclient.app.ui.tv.tvFocus
 import com.xrayclient.app.ui.theme.XrayTheme
 import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.update.UpdateManager
@@ -223,6 +226,7 @@ private fun SettingsContent(
     // null — сортировка не выбрана пользователем.
     var sortType by remember { mutableStateOf<String?>(null) }
     var collapse by remember { mutableStateOf(true) }
+    var tvMode by remember { mutableStateOf(TvModeSetting.AUTO) }
     // null — интервал не задан пользователем (брать из подписки).
     var autoUpdateMinutes by remember { mutableStateOf<Int?>(null) }
     var pingOnOpen by remember { mutableStateOf(false) }
@@ -324,6 +328,7 @@ private fun SettingsContent(
         pingTimeout = dataStoreManager.loadPingTimeout()
         sortType = dataStoreManager.loadSortTypeOrNull()
         collapse = dataStoreManager.loadCollapse()
+        tvMode = dataStoreManager.loadTvMode()
         autoUpdateMinutes = dataStoreManager.loadAutoUpdateMinutesOrNull()
         pingOnOpen = dataStoreManager.loadPingOnOpen()
         pingOnStartup = dataStoreManager.loadPingOnStartup()
@@ -701,6 +706,47 @@ private fun SettingsContent(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(R.string.backup_import))
+                    }
+                }
+            }
+
+            SettingsSectionTitle(stringResource(R.string.tv_mode_section))
+            SettingsCard {
+                listOf(
+                    Triple(TvModeSetting.AUTO, R.string.tv_mode_auto, R.string.tv_mode_auto_desc),
+                    Triple(TvModeSetting.ON, R.string.tv_mode_on, R.string.tv_mode_on_desc),
+                    Triple(TvModeSetting.OFF, R.string.tv_mode_off, R.string.tv_mode_off_desc)
+                ).forEach { (option, labelRes, descRes) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocus()
+                            .clickable {
+                                tvMode = option
+                                scope.launch { dataStoreManager.saveTvMode(option) }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = tvMode == option,
+                            onClick = {
+                                tvMode = option
+                                scope.launch { dataStoreManager.saveTvMode(option) }
+                            }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = stringResource(descRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -1183,7 +1229,8 @@ private fun SettingsContent(
                 }
             }
 
-            Section("assistant", R.string.section_assistant) {
+            // На ТВ помощник с локальной моделью не нужен: там нет клавиатуры, а RAM дорогая.
+            if (!LocalTvMode.current) Section("assistant", R.string.section_assistant) {
             SettingsCard {
                 Column(
                     modifier = Modifier

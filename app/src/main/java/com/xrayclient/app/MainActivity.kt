@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +44,11 @@ import com.xrayclient.app.ui.screens.DevScreen
 import com.xrayclient.app.ui.screens.LogsScreen
 import com.xrayclient.app.ui.screens.QRScannerScreen
 import com.xrayclient.app.ui.screens.ServerListScreen
+import com.xrayclient.app.ui.screens.TvQrDisplayScreen
 import com.xrayclient.app.ui.screens.SettingsScreen
+import com.xrayclient.app.ui.tv.LocalTvMode
+import com.xrayclient.app.ui.tv.TvMode
+import com.xrayclient.app.ui.tv.TvModeSetting
 import com.xrayclient.app.ui.theme.BackgroundStyle
 import com.xrayclient.app.ui.theme.XrayClientTheme
 import com.xrayclient.app.ui.theme.LocalDefaultTextColor
@@ -67,11 +72,13 @@ class MainActivity : ComponentActivity() {
         }
         requestNotificationPermissionIfNeeded()
         UpdateManager.checkOnStart(this)
-        requestMaxRefreshRate()
+        // На ТВ частота панели и QS-плитка не нужны: пульт, а не телефонные фишки.
+        val tvDevice = TvMode.isTvDevice(this)
+        if (!tvDevice) requestMaxRefreshRate()
         // MIUI/SystemUI кеширует привязку QS-плитки: после ребута или обновления
         // запись может «залипнуть» и onClick не приходит. Явный requestListeningState
         // заставляет систему пересоздать биндинг при каждом открытии приложения.
-        runCatching {
+        if (!tvDevice) runCatching {
             android.service.quicksettings.TileService.requestListeningState(
                 this,
                 android.content.ComponentName(this, com.xrayclient.app.service.TunnelTileService::class.java)
@@ -104,12 +111,17 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            val tvSetting by dataStoreManager.tvMode.collectAsState(initial = TvModeSetting.AUTO)
+            val tvActive = TvMode.effective(tvSetting, tvDevice)
+
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(
-                    density = baseDensity.density,
-                    fontScale = baseDensity.fontScale * fontScale
-                )
+                    // На ТВ тот же экран в dp крупнее: элементы мельче, шрифт крупнее — читается с дивана.
+                    density = baseDensity.density * if (tvActive) 0.75f else 1f,
+                    fontScale = baseDensity.fontScale * fontScale * if (tvActive) 1.15f else 1f
+                ),
+                LocalTvMode provides tvActive
             ) {
             XrayClientTheme(
                 themeName = themeName,
@@ -346,6 +358,19 @@ fun XrayApp(
         }
         composable("assistant") {
             AssistantScreen(onBack = { navController.popBackStack() })
+        }
+        composable("tv-qr-display") {
+            XrayBackground {
+                TvQrDisplayScreen(
+                    onBack = { navController.popBackStack() },
+                    onSubscriptionReceived = { url ->
+                        navController.previousBackStackEntry
+                            ?.savedStateHandle
+                            ?.set("qr_result", url)
+                        navController.popBackStack()
+                    }
+                )
+            }
         }
     }
 }

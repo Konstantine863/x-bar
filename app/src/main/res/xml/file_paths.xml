@@ -4,4 +4,6 @@
     <files-path name="logs" path="logs/" />
     <!-- Скачанный APK обновления отдаётся системному установщику. -->
     <cache-path name="updates" path="updates/" />
+    <!-- JSON-файл подписки для передачи на TV через «Поделиться». -->
+    <cache-path name="share" path="share/" />
 </paths>
