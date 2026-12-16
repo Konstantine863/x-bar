@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.XrayClient" parent="android:Theme.Material.Light.NoActionBar"/>
+    <!-- Тёмный фон окна запуска (#0B0A14 = ic_launcher_background): холодный старт
+         и splash Android 12+ не показывают белый кадр до отрисовки Compose. -->
+    <style name="Theme.XrayClient" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ic_launcher_background</item>
+        <item name="android:colorBackground">@color/ic_launcher_background</item>
+    </style>
+
+    <!-- Светлое окно: применяется в MainActivity до super.onCreate, если сохранена светлая тема. -->
+    <style name="Theme.XrayClient.Light" parent="android:Theme.Material.Light.NoActionBar"/>
 </resources>
