@@ -31,7 +31,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "x86_64", "armeabi-v7a")
         }
     }
 
@@ -83,6 +83,14 @@ android {
             useLegacyPackaging = true
         }
     }
+
+}
+
+// TV-режим: в release исключаем x86_64 — на приставках arm64, x86_64 нужен только эмулятору.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.excludes.add("lib/x86_64/**")
+    }
 }
 
 kotlin {
@@ -107,23 +115,24 @@ dependencies {
     // Navigation
     implementation("androidx.navigation:navigation-compose:2.7.6")
 
-    // DataStore РґР»СЏ РЅР°СЃС‚СЂРѕРµРє
+    // DataStore для настроек
     implementation("androidx.datastore:datastore-preferences:1.0.0")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
-    // Serialization РґР»СЏ С…СЂР°РЅРµРЅРёСЏ СЃРїРёСЃРєР° СЃРµСЂРІРµСЂРѕРІ
+    // Serialization для хранения списка серверов
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
 
-    // QR Code СЃРєР°РЅРёСЂРѕРІР°РЅРёРµ (CameraX + ML Kit)
+    // QR Code сканирование (CameraX + ML Kit)
     implementation("androidx.camera:camera-core:1.3.1")
     implementation("androidx.camera:camera-camera2:1.3.1")
     implementation("androidx.camera:camera-lifecycle:1.3.1")
     implementation("androidx.camera:camera-view:1.3.1")
     implementation("com.google.mlkit:barcode-scanning:17.2.0")
+    implementation("com.google.zxing:core:3.5.3")
 
-    // РЇРґСЂРѕ РїСЂРѕРєСЃРё: xray-core (gomobile) Рё tun2socks
+    // Ядро прокси: xray-core (gomobile) и tun2socks
     implementation(files("libs/libv2ray.aar"))
     implementation(files("libs/hevtunnel-1.0.1.aar"))
     implementation(files("libs/awg.aar"))
@@ -139,4 +148,3 @@ dependencies {
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.09.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }
-

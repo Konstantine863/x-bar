@@ -34,6 +34,7 @@ import com.xrayclient.app.data.SubscriptionManager
 import com.xrayclient.app.ui.components.GradientButton
 import com.xrayclient.app.ui.components.GradientTitle
 import com.xrayclient.app.ui.components.XrayBackground
+import com.xrayclient.app.ui.tv.LocalTvMode
 import com.xrayclient.app.util.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -278,18 +279,21 @@ fun AddSubscriptionScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                OutlinedButton(
-                    onClick = { navController.navigate("qr-scanner") },
-                    enabled = !isLoading,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.QrCode2, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.qr_short),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                // На ТВ камеры нет: QR-сканирование скрываем, остаётся вставка из буфера и файл.
+                if (!LocalTvMode.current) {
+                    OutlinedButton(
+                        onClick = { navController.navigate("qr-scanner") },
+                        enabled = !isLoading,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.qr_short),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 

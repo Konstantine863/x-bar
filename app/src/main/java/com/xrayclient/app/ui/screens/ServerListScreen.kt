@@ -5,15 +5,19 @@ import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -25,27 +29,37 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
@@ -65,7 +79,13 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.xrayclient.app.R
+import com.xrayclient.app.BuildConfig
 import com.xrayclient.app.core.ConnState
+import com.xrayclient.app.update.UpdateManager
+import com.xrayclient.app.ui.tv.LocalTvMode
+import com.xrayclient.app.ui.tv.tvFocus
+import com.xrayclient.app.ui.tv.tvFocusGroup
+import com.xrayclient.app.tv.TvSubscriptionShare
 import com.xrayclient.app.core.FastPing
 import com.xrayclient.app.core.GroupPinger
 import com.xrayclient.app.core.RuntimeStatus
@@ -103,6 +123,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.io.File
 
 private const val TAG = "ServerList"
 
@@ -163,6 +184,10 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
     var isLoaded by remember { mutableStateOf(false) }
 
     var collapsedProviders by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val tvMode = LocalTvMode.current
+    // ТВ-уведомление рисуем сами: системный Toast на ТВ мелкий и перекрывается футером.
+    var tvToastMessage by remember { mutableStateOf<String?>(null) }
+    var tvToastSeq by remember { mutableStateOf(0) }
     var pings by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
     var pingingProviders by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refreshingProviders by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -197,6 +222,10 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
     // Пинг после обновления подписки запускаем, когда список узлов уже перечитан.
     var pingAfterUpdate by remember { mutableStateOf(false) }
     var pingOnConnectDone by remember { mutableStateOf(false) }
+    
+    // Состояние для BottomSheet передачи подписки на TV
+    var showShareBottomSheet by remember { mutableStateOf(false) }
+    var shareTargetProvider by remember { mutableStateOf<Provider?>(null) }
     var hideConnectButton by remember { mutableStateOf(false) }
     // Пинг активного сервера: только по нажатию, чтобы не дёргать сеть в фоне.
     var pickedTargetKey by remember { mutableStateOf("") }
@@ -251,6 +280,7 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         providers = loaded
         servers = dataStoreManager.loadServers()
         lastServerId = dataStoreManager.loadLastServerId()
+        pickedTargetKey = dataStoreManager.loadPickedTarget()
         // subscriptions-collapse: подписка просит держать провайдеров свёрнутыми,
         // если явно не передан subscriptions-expand-now. Явный выбор пользователя важнее подписки.
         val fromSub = loaded.mapNotNull {
@@ -274,6 +304,10 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
 
     // Пинг активного сервера сбрасывается при переподключении/отключении.
     LaunchedEffect(activeServerId, runtimeState) {
+        // Последняя реальная цель подключения — для подписи статуса после отключения.
+        if (runtimeState == ConnState.CONNECTED && activeServerId != null) {
+            lastServerId = activeServerId
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -305,46 +339,69 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         servers.groupBy { it.providerId.ifBlank { LOCAL_PROVIDER_ID } }
     }
 
-    // Цель для кнопки «Подключиться»: активная группа/узел -> прошлая цель -> первый узел.
-    val connectTarget = remember(activeServerId, lastServerId, pickedTargetKey, servers, providers, devShowDisabledProviders) {
-        // proxy-enable: подписка может запретить использование провайдера целиком.
-        val blocked = if (devShowDisabledProviders) emptySet() else providers.filter {
+    // proxy-enable: подписка может запретить использование провайдера целиком.
+    val blockedProviders = remember(providers, devShowDisabledProviders) {
+        if (devShowDisabledProviders) emptySet() else providers.filter {
             it.isParamEnabled(Managed.PROXY_ENABLE) && !it.paramBool(Managed.PROXY_ENABLE)
         }.map { it.id }.toSet()
-        val usable = servers.filter { it.providerId !in blocked }
+    }
+    val usableServers = remember(servers, blockedProviders) {
+        servers.filter { it.providerId !in blockedProviders }
+    }
 
-        fun groupTarget(id: String?): ConnectTarget? {
-            if (id == null || !id.startsWith("group:")) return null
+    fun resolveTarget(id: String?): ConnectTarget? {
+        if (id == null) return null
+        if (id.startsWith("group:")) {
             val rest = id.removePrefix("group:")
             val separator = rest.indexOf('|')
             if (separator <= 0) return null
             val providerId = rest.substring(0, separator)
             val group = rest.substring(separator + 1)
-            if (providerId in blocked) return null
+            if (providerId in blockedProviders) return null
             if (group.isBlank()) {
                 // группа без имени — балансировщика нет, подключаемся к первому узлу провайдера
-                return usable.firstOrNull { it.providerId == providerId }
+                return usableServers.firstOrNull { it.providerId == providerId }
                     ?.let { ConnectTarget.Node(it.id) }
             }
             val known = providers.any { it.id == providerId } &&
-                usable.any { it.providerId == providerId && it.group == group }
+                usableServers.any { it.providerId == providerId && it.group == group }
             return if (known) ConnectTarget.Group(providerId, group) else null
         }
+        return usableServers.firstOrNull { it.id == id }?.let { ConnectTarget.Node(it.id) }
+    }
 
-        fun nodeTarget(id: String?): ConnectTarget? =
-            usable.firstOrNull { it.id == id }?.let { ConnectTarget.Node(it.id) }
+    // Цель для кнопки «Подключиться»: выбор пользователя -> активная -> прошлая -> первый узел.
+    val connectTarget = remember(activeServerId, lastServerId, pickedTargetKey, usableServers, providers, blockedProviders) {
+        resolveTarget(pickedTargetKey)
+            ?: resolveTarget(activeServerId)
+            ?: resolveTarget(lastServerId)
+            ?: usableServers.firstOrNull()?.let { ConnectTarget.Node(it.id) }
+    }
 
-        // Выбор пользователя важнее «последнего» и «первого попавшегося».
-        groupTarget(pickedTargetKey) ?: nodeTarget(pickedTargetKey)
-            ?: groupTarget(activeServerId) ?: nodeTarget(activeServerId)
-            ?: groupTarget(lastServerId) ?: nodeTarget(lastServerId)
-            ?: usable.firstOrNull()?.let { ConnectTarget.Node(it.id) }
+    // Подпись статуса на ТВ: только реальное подключение (активное или последнее успешное),
+    // без fallback на первый узел конфига и без выбора до подключения.
+    val statusTarget = remember(activeServerId, lastServerId, usableServers, providers, blockedProviders) {
+        resolveTarget(activeServerId) ?: resolveTarget(lastServerId)
     }
 
     val isBusy = runtimeState == ConnState.CONNECTED || runtimeState == ConnState.CONNECTING
     val isConnecting = runtimeState == ConnState.CONNECTING
 
-    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String) {
+        if (tvMode) {
+            tvToastMessage = message
+            tvToastSeq++
+        } else {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(tvToastSeq) {
+        if (tvToastMessage != null) {
+            delay(3000)
+            tvToastMessage = null
+        }
+    }
 
     fun startProxy(target: ConnectTarget) {
         when (target) {
@@ -418,6 +475,29 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         context.startService(
             Intent(context, ProxyService::class.java).setAction(ProxyService.ACTION_STOP)
         )
+    }
+
+    /** Подключение/отключение по строке группы: общий путь для тапа по карточке и OK на ТВ. */
+    fun connectOrDisconnect(provider: Provider, server: Server) {
+        val target = if (provider.id == LOCAL_PROVIDER_ID || server.group.isBlank()) {
+            ConnectTarget.Node(server.id)
+        } else {
+            ConnectTarget.Group(provider.id, server.group)
+        }
+        val targetKey = when (target) {
+            is ConnectTarget.Node -> target.serverId
+            is ConnectTarget.Group -> XrayServiceManager.groupKey(target.providerId, target.group)
+        }
+        pickedTargetKey = targetKey
+        scope.launch { dataStoreManager.savePickedTarget(targetKey) }
+        if (RuntimeStatus.state.value == ConnState.CONNECTED &&
+            RuntimeStatus.serverId.value == targetKey
+        ) {
+            AppLog.i(TAG, "повторное нажатие по активному подключению: отключаю")
+            disconnect()
+        } else {
+            connectTo(target)
+        }
     }
 
     /**
@@ -597,14 +677,67 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
         }
     }
 
+    // Передача подписки на TV по отсканированному QR-коду.
+    fun shareToTvByQr(qr: String, subscriptionUrl: String) {
+        val payload = TvSubscriptionShare.parseQrString(qr.trim())
+        if (payload == null) {
+            toast(context.getString(R.string.share_error_generic))
+            return
+        }
+        if (payload.isExpired()) {
+            toast(context.getString(R.string.share_error_token_expired))
+            return
+        }
+        scope.launch {
+            val result = TvSubscriptionShare.sendSubscriptionToTv(
+                payload.ip, payload.port, subscriptionUrl, payload.token
+            )
+            val message = when (result) {
+                TvSubscriptionShare.TransferResult.SUCCESS -> R.string.share_success
+                TvSubscriptionShare.TransferResult.UNREACHABLE -> R.string.share_error_unreachable
+                TvSubscriptionShare.TransferResult.REJECTED -> R.string.share_error_token_expired
+                TvSubscriptionShare.TransferResult.ERROR -> R.string.share_error_generic
+            }
+            toast(context.getString(message))
+        }
+    }
+
+    // Сохраняет подписку в JSON-файл и открывает системное меню «Поделиться».
+    fun shareSubscriptionByJson(subscriptionUrl: String) {
+        try {
+            val file = TvSubscriptionShare.createSubscriptionJsonFile(context, subscriptionUrl)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_subscription_title))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(send, context.getString(R.string.share_by_json))
+            )
+            toast(context.getString(R.string.share_json_created))
+        } catch (e: Exception) {
+            AppLog.e(TAG, "[UI] не удалось поделиться JSON-файлом", e)
+            toast(context.getString(R.string.share_error_generic))
+        }
+    }
+
     // Результат QR-сканера возвращается через savedStateHandle этого экрана.
     val currentEntry by navController.currentBackStackEntryAsState()
     LaunchedEffect(currentEntry) {
         val handle = currentEntry?.savedStateHandle ?: return@LaunchedEffect
         val scanned = handle.get<String>("qr_result")
-        if (!scanned.isNullOrBlank()) {
-            handle.remove<String>("qr_result")
-            AppLog.i(TAG, "[UI] QR вернул значение длиной ${scanned.length}")
+        if (scanned.isNullOrBlank()) {
+            return@LaunchedEffect
+        }
+        handle.remove<String>("qr_result")
+        AppLog.i(TAG, "[UI] QR вернул значение длиной ${scanned.length}")
+        val shareUrl = handle.get<String>("qr_share_url")
+        handle.remove<String>("qr_share_url")
+        if (shareUrl != null && scanned.trim().startsWith("xbar-share://")) {
+            shareToTvByQr(scanned, shareUrl)
+        } else {
             showAddProvider = false
             importText(scanned, context.getString(R.string.import_from_qr_title))
         }
@@ -702,6 +835,25 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
             // порядок держим локально, чтобы список не пересобирался до перезагрузки
             val byId = providers.associateBy { it.id }
             providers = order.mapNotNull { byId[it] }
+        }
+    }
+
+    /** Действия меню провайдера: общие для карточки на телефоне и колонки «Провайдеры» на ТВ. */
+    fun handleProviderMenuAction(provider: Provider, action: ProviderMenuAction) {
+        when (action) {
+            ProviderMenuAction.CHANGE_URL -> {
+                changeUrlError = null
+                changeUrlTarget = provider
+            }
+            ProviderMenuAction.REFRESH -> refreshProvider(provider)
+            ProviderMenuAction.PIN -> togglePin(provider)
+            ProviderMenuAction.MOVE_UP -> moveProvider(provider, -1)
+            ProviderMenuAction.MOVE_DOWN -> moveProvider(provider, 1)
+            ProviderMenuAction.SHARE -> {
+                shareTargetProvider = provider
+                showShareBottomSheet = true
+            }
+            ProviderMenuAction.DELETE -> deleteProviderTarget = provider
         }
     }
 
@@ -897,6 +1049,35 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
     val screenTextColor = mainTextColor?.let { Color(it) }
         ?: LocalDefaultTextColor.current.takeIf { it != Color.Unspecified }
         ?: MaterialTheme.colorScheme.onBackground
+    val tvStatusSubtitle = if (LocalTvMode.current) {
+        when (val target = statusTarget) {
+            is ConnectTarget.Node -> {
+                val srv = servers.firstOrNull { it.id == target.serverId }
+                val providerId = srv?.providerId?.ifBlank { LOCAL_PROVIDER_ID }
+                val provider = providers.firstOrNull { it.id == providerId }
+                    ?: providerCards.firstOrNull { it.id == providerId }
+                val ping = pings[target.serverId] ?: srv?.let {
+                    pings[XrayServiceManager.groupKey(it.providerId.ifBlank { LOCAL_PROVIDER_ID }, it.group)]
+                }
+                listOfNotNull(
+                    srv?.name?.takeIf { it.isNotBlank() },
+                    ping?.let { "$it мс" },
+                    provider?.let { providerDisplayTitle(it, manualTitle) }
+                ).joinToString(" · ")
+            }
+            is ConnectTarget.Group -> {
+                val provider = providers.firstOrNull { it.id == target.providerId }
+                    ?: providerCards.firstOrNull { it.id == target.providerId }
+                listOfNotNull(
+                    target.group.takeIf { it.isNotBlank() }
+                        ?: provider?.let { providerDisplayTitle(it, manualTitle) },
+                    pings[XrayServiceManager.groupKey(target.providerId, target.group)]?.let { "$it мс" },
+                    provider?.let { providerDisplayTitle(it, manualTitle) }
+                ).distinct().joinToString(" · ")
+            }
+            null -> ""
+        }
+    } else ""
         AppLog.d(TAG, "[UI] textColor main=${mainTextColor} default=${LocalDefaultTextColor.current} scheme=${MaterialTheme.colorScheme.onBackground} screen=$screenTextColor")
     XrayBackground {
         MaterialTheme(
@@ -906,6 +1087,41 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                 onSurfaceVariant = screenTextColor.copy(alpha = 0.78f)
             )
         ) {
+            if (LocalTvMode.current) {
+                TvMainScreen(
+                    providerCards = providerCards,
+                    providers = providers,
+                    nodesByProvider = nodesByProvider,
+                    pings = pings,
+                    statusSubtitle = tvStatusSubtitle,
+                    manualTitle = manualTitle,
+                    isBusy = isBusy,
+                    isConnecting = isConnecting,
+                    hideConnectButton = hideConnectButton,
+                    activeServerId = activeServerId,
+                    pickedTargetKey = pickedTargetKey,
+                    userSortType = userSortType,
+                    userPingResult = userPingResult,
+                    devShowAllFeatures = devShowAll,
+                    devShowDisabledProviders = devShowDisabledProviders,
+                    devForceNodeList = devForceNodeList,
+                    pingingProviders = pingingProviders,
+                    pingTestUrl = userPingUrl,
+                    onPingProvider = { provider -> pingProvider(provider, nodesByProvider[provider.id].orEmpty()) },
+                    onConnect = { connect() },
+                    onDisconnect = { disconnect() },
+                    onGroupClick = { provider, server -> connectOrDisconnect(provider, server) },
+                    onMenuAction = { provider, action -> handleProviderMenuAction(provider, action) },
+                    onAddProvider = {
+                        addProviderError = null
+                        showAddProvider = true
+                    },
+                    onQr = { navController.navigate("tv-qr-display") },
+                    onSettings = { navController.navigate("settings") },
+                    onOpenUrl = { url -> openUrl(context, url) },
+                    toastMessage = tvToastMessage
+                )
+            } else {
             Scaffold(
                 containerColor = Color.Transparent,
                 topBar = {
@@ -935,6 +1151,15 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                             }
                         },
                         actions = {
+                            // Кнопка QR-кода для TV: показывается только в режиме ТВ
+                            if (LocalTvMode.current) {
+                                IconButton(onClick = { navController.navigate("tv-qr-display") }) {
+                                    Icon(
+                                        Icons.Default.QrCode,
+                                        contentDescription = stringResource(R.string.share_subscription_title)
+                                    )
+                                }
+                            }
                             IconButton(onClick = { navController.navigate("settings") }) {
                                 Icon(
                                     Icons.Default.Settings,
@@ -1001,6 +1226,7 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                         val nodes = nodesByProvider[provider.id].orEmpty()
                         val realIndex = providers.indexOfFirst { it.id == provider.id }
                         item(key = "provider:${provider.id}") {
+                            val tvActive = LocalTvMode.current
                             ProviderCard(
                                 provider = provider,
                                 nodes = nodes,
@@ -1030,41 +1256,8 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                                         reload()
                                     }
                                 },
-                                onMenuAction = { action ->
-                                    when (action) {
-                                        ProviderMenuAction.CHANGE_URL -> {
-                                            changeUrlError = null
-                                            changeUrlTarget = provider
-                                        }
-                                        ProviderMenuAction.REFRESH -> refreshProvider(provider)
-                                        ProviderMenuAction.PIN -> togglePin(provider)
-                                        ProviderMenuAction.MOVE_UP -> moveProvider(provider, -1)
-                                        ProviderMenuAction.MOVE_DOWN -> moveProvider(provider, 1)
-                                        ProviderMenuAction.DELETE -> deleteProviderTarget = provider
-                                    }
-                                },
-                                onGroupClick = { server ->
-                                    val target = if (provider.id == LOCAL_PROVIDER_ID || server.group.isBlank()) {
-                                        ConnectTarget.Node(server.id)
-                                    } else {
-                                        ConnectTarget.Group(provider.id, server.group)
-                                    }
-                                    val targetKey = when (target) {
-                                        is ConnectTarget.Node -> target.serverId
-                                        is ConnectTarget.Group ->
-                                            XrayServiceManager.groupKey(target.providerId, target.group)
-                                    }
-                                    if (RuntimeStatus.state.value == ConnState.CONNECTED &&
-                                        RuntimeStatus.serverId.value == targetKey
-                                    ) {
-                                        AppLog.i(TAG, "повторное нажатие по активному подключению: отключаю")
-                                        disconnect()
-                                    } else {
-                                        pickedTargetKey = targetKey
-                                        scope.launch { dataStoreManager.savePickedTarget(targetKey) }
-                                        connectTo(target)
-                                    }
-                                },
+                                onMenuAction = { action -> handleProviderMenuAction(provider, action) },
+                                onGroupClick = { server -> connectOrDisconnect(provider, server) },
                                 pingTestUrl = userPingUrl,
                                 onGroupSelect = { server ->
                                     val targetKey = if (provider.id == LOCAL_PROVIDER_ID || server.group.isBlank()) {
@@ -1073,7 +1266,9 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                                         XrayServiceManager.groupKey(provider.id, server.group)
                                     }
                                     val now = SystemClock.elapsedRealtime()
-                                    val isDoubleTap = targetKey == lastTapKey && now - lastTapAt <= TAP_WINDOW_MS
+                                    // С пульта второй тап не сделаешь: на ТВ OK сразу подключает.
+                                    val isDoubleTap = tvActive ||
+                                        (targetKey == lastTapKey && now - lastTapAt <= TAP_WINDOW_MS)
                                     if (isDoubleTap) {
                                         lastTapKey = ""
                                         AppLog.d(TAG, "двойной тап: подключаюсь к $targetKey")
@@ -1114,6 +1309,7 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
                     }
                     }
                 }
+            }
             }
         }
     }
@@ -1189,6 +1385,32 @@ fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
             }
         )
     }
+    
+    // BottomSheet для передачи подписки на TV
+    if (showShareBottomSheet && shareTargetProvider != null) {
+        ShareBottomSheet(
+            provider = shareTargetProvider!!,
+            onDismiss = {
+                showShareBottomSheet = false
+                shareTargetProvider = null
+            },
+            onShareByQr = {
+                val target = shareTargetProvider
+                showShareBottomSheet = false
+                shareTargetProvider = null
+                if (target != null) {
+                    navController.currentBackStackEntry?.savedStateHandle?.set("qr_share_url", target.url)
+                    navController.navigate("qr-scanner")
+                }
+            },
+            onShareByJson = {
+                val target = shareTargetProvider
+                showShareBottomSheet = false
+                shareTargetProvider = null
+                if (target != null) shareSubscriptionByJson(target.url)
+            }
+        )
+    }
 }
 
 @Composable
@@ -1240,6 +1462,7 @@ private fun ConnectButton(
             modifier = modifier
                 .fillMaxWidth()
                 .height(height)
+                .tvFocus()
         )
     }
 }
@@ -1262,7 +1485,7 @@ private fun EmptyProviders(onAdd: () -> Unit) {
             text = stringResource(R.string.add_provider),
             onClick = onAdd,
             icon = Icons.Default.Add,
-            modifier = Modifier.width(260.dp)
+            modifier = Modifier.width(260.dp).tvFocus()
         )
     }
 }
@@ -1273,6 +1496,7 @@ private enum class ProviderMenuAction {
     PIN,
     MOVE_UP,
     MOVE_DOWN,
+    SHARE,
     DELETE
 }
 
@@ -1660,6 +1884,7 @@ private fun CompactIconButton(
     val scheme = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
+            .tvFocus()
             .padding(horizontal = 1.dp)
             .size(38.dp)
             .clip(CircleShape)
@@ -1811,6 +2036,15 @@ private fun ProviderMenu(
                 onAction(ProviderMenuAction.MOVE_DOWN)
             }
         )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.share_subscription)) },
+            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+            enabled = provider.url.isNotBlank(),
+            onClick = {
+                onDismiss()
+                onAction(ProviderMenuAction.SHARE)
+            }
+        )
         HorizontalDivider()
         DropdownMenuItem(
             text = {
@@ -1937,6 +2171,7 @@ private fun ProviderGroupRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocus()
             .padding(horizontal = 2.dp, vertical = 1.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
@@ -2321,6 +2556,1678 @@ private fun formatInterval(minutes: Int): String {
 private fun formatDate(millis: Long): String =
     SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date(millis))
 
+/**
+ * BottomSheet для передачи подписки на TV.
+ * Показывает два варианта: по QR-коду и по JSON-файлу.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShareBottomSheet(
+    provider: Provider,
+    onDismiss: () -> Unit,
+    onShareByQr: () -> Unit,
+    onShareByJson: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 16.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.share_subscription_title),
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            
+            Spacer(modifier = Modifier.height(8.dp))
+            
+            Text(
+                text = stringResource(R.string.share_subscription_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            
+            Spacer(modifier = Modifier.height(24.dp))
+            
+            // Опция 1: Передача по QR-коду
+            ShareOptionItem(
+                icon = Icons.Default.QrCode,
+                title = stringResource(R.string.share_by_qr),
+                onClick = onShareByQr
+            )
+            
+            Spacer(modifier = Modifier.height(12.dp))
+            
+            // Опция 2: Передача по JSON-файлу
+            ShareOptionItem(
+                icon = Icons.Default.Description,
+                title = stringResource(R.string.share_by_json),
+                onClick = onShareByJson
+            )
+        }
+    }
+}
 
+/**
+ * Элемент BottomSheet для опции передачи.
+ */
+@Composable
+private fun ShareOptionItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            
+            Spacer(modifier = Modifier.width(16.dp))
+            
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
 
+private fun providerDisplayTitle(provider: Provider, manualTitle: String): String {
+    if (provider.id == LOCAL_PROVIDER_ID) return manualTitle
+    return provider.title.ifBlank {
+        provider.url.substringAfter("://", provider.url).substringBefore('/').ifBlank { manualTitle }
+    }
+}
 
+private fun tvGroupAvatar(title: String): String {
+    val chars = title.trim().take(2).uppercase()
+    return chars.ifBlank { "•" }
+}
+
+/** Убирает эмодзи-флаги (пары региональных индикаторов) из отображаемого названия. */
+internal fun tvStripFlags(title: String): String {
+    val sb = StringBuilder(title.length)
+    title.codePoints().forEach { cp ->
+        if (cp !in 0x1F1E6..0x1F1FF) sb.appendCodePoint(cp)
+    }
+    return sb.toString().replace(Regex("\\s+"), " ").trim()
+}
+
+private val TvCountryFlags = mapOf(
+    "russia" to "🇷🇺", "россия" to "🇷🇺", "ni" to "🇳🇱", "netherlands" to "🇳🇱", "нидерланды" to "🇳🇱", "голландия" to "🇳🇱",
+    "germany" to "🇩🇪", "германия" to "🇩🇪", "finland" to "🇫🇮", "финляндия" to "🇫🇮",
+    "usa" to "🇺🇸", "united states" to "🇺🇸", "сша" to "🇺🇸", "america" to "🇺🇸",
+    "uk" to "🇬🇧", "great britain" to "🇬🇧", "united kingdom" to "🇬🇧", "англия" to "🇬🇧", "великобритания" to "🇬🇧",
+    "france" to "🇫🇷", "франция" to "🇫🇷", "italy" to "🇮🇹", "италия" to "🇮🇹", "spain" to "🇪🇸", "испания" to "🇪🇸",
+    "turkey" to "🇹🇷", "турция" to "🇹🇷", "sweden" to "🇸🇪", "швеция" to "🇸🇪", "norway" to "🇳🇴", "норвегия" to "🇳🇴",
+    "denmark" to "🇩🇰", "дания" to "🇩🇰", "switzerland" to "🇨🇭", "швейцария" to "🇨🇭",
+    "austria" to "🇦🇹", "австрия" to "🇦🇹", "czech" to "🇨🇿", "чехия" to "🇨🇿", "romania" to "🇷🇴", "румыния" to "🇷🇴",
+    "ukraine" to "🇺🇦", "украина" to "🇺🇦", "kazakhstan" to "🇰🇿", "казахстан" to "🇰🇿",
+    "poland" to "🇵🇱", "польша" to "🇵🇱", "japan" to "🇯🇵", "япония" to "🇯🇵",
+    "korea" to "🇰🇷", "корея" to "🇰🇷", "china" to "🇨🇳", "китай" to "🇨🇳", "singapore" to "🇸🇬", "сингапур" to "🇸🇬",
+    "hong kong" to "🇭🇰", "гонконг" to "🇭🇰", "india" to "🇮🇳", "индия" to "🇮🇳", "canada" to "🇨🇦", "канада" to "🇨🇦",
+    "brazil" to "🇧🇷", "бразилия" to "🇧🇷", "australia" to "🇦🇺", "австралия" to "🇦🇺",
+    "latvia" to "🇱🇻", "латвия" to "🇱🇻", "lithuania" to "🇱🇹", "литва" to "🇱🇹", "estonia" to "🇪🇪", "эстония" to "🇪🇪",
+    "moldova" to "🇲🇩", "молдова" to "🇲🇩", "belarus" to "🇧🇾", "беларусь" to "🇧🇾",
+    "georgia" to "🇬🇪", "грузия" to "🇬🇪", "armenia" to "🇦🇲", "армения" to "🇦🇲", "israel" to "🇮🇱", "израиль" to "🇮🇱",
+    "uae" to "🇦🇪", "оаэ" to "🇦🇪", "эмираты" to "🇦🇪", "serbia" to "🇷🇸", "сербия" to "🇷🇸",
+    "bulgaria" to "🇧🇬", "болгария" to "🇧🇬", "hungary" to "🇭🇺", "венгрия" to "🇭🇺", "greece" to "🇬🇷", "греция" to "🇬🇷",
+    "portugal" to "🇵🇹", "португалия" to "🇵🇹", "ireland" to "🇮🇪", "ирландия" to "🇮🇪",
+    "belgium" to "🇧🇪", "бельгия" to "🇧🇪", "luxembourg" to "🇱🇺", "люксембург" to "🇱🇺",
+    "iceland" to "🇮🇸", "исландия" to "🇮🇸", "mexico" to "🇲🇽", "мексика" to "🇲🇽",
+    "argentina" to "🇦🇷", "аргентина" to "🇦🇷", "chile" to "🇨🇱", "чили" to "🇨🇱",
+    "vietnam" to "🇻🇳", "вьетнам" to "🇻🇳", "thailand" to "🇹🇭", "таиланд" to "🇹🇭",
+    "indonesia" to "🇮🇩", "индонезия" to "🇮🇩", "malaysia" to "🇲🇾", "малайзия" to "🇲🇾",
+    "philippines" to "🇵🇭", "филиппины" to "🇵🇭", "taiwan" to "🇹🇼", "тайвань" to "🇹🇼",
+    "new zealand" to "🇳🇿", "новая зеландия" to "🇳🇿", "south africa" to "🇿🇦", "юар" to "🇿🇦"
+)
+
+/** Флаг из названия сервера/группы: сначала эмодзи-флаг в названии, иначе по названию страны. */
+private fun tvGroupFlag(title: String): String? {
+    val chars = title.codePoints().toArray()
+    for (i in 0 until chars.size - 1) {
+        if (chars[i] in 0x1F1E6..0x1F1FF && chars[i + 1] in 0x1F1E6..0x1F1FF) {
+            return String(chars, i, 2)
+        }
+    }
+    val lower = title.lowercase()
+    val tokens = lower.split(Regex("[^\\p{L}]+")).filter { it.isNotBlank() }
+    // Сначала точные слова (Poland, Германия, USA…), затем словосочетания (Great Britain, United States…).
+    for (token in tokens) {
+        TvCountryFlags[token]?.let { return it }
+    }
+    return TvCountryFlags.entries
+        .filter { it.key.contains(' ') }
+        .firstOrNull { (name, _) -> Regex("(^|[^\\p{L}])$name([^\\p{L}]|$)").containsMatchIn(lower) }
+        ?.value
+}
+
+private val TvAvatarPalette = listOf(
+    Color(0xFFE08A00),
+    Color(0xFF37474F),
+    Color(0xFF1976D2),
+    Color(0xFF5E35B1),
+    Color(0xFF00796B),
+    Color(0xFFC2185B),
+    Color(0xFF00838F),
+    Color(0xFF6D4C41)
+)
+
+private fun tvProviderGroups(
+    provider: Provider,
+    nodes: List<Server>,
+    pings: Map<String, Long?>,
+    userSortType: String?,
+    devShowDisabledProviders: Boolean,
+    devForceNodeList: Boolean
+): List<Pair<String, List<Server>>> {
+    val disabledBySub = provider.isParamEnabled(Managed.PROXY_ENABLE) &&
+        !provider.paramBool(Managed.PROXY_ENABLE)
+    if (disabledBySub && !devShowDisabledProviders) return emptyList()
+    val groupsRaw = if (
+        provider.featureTransmitted(Features.NODE_LIST) &&
+        !provider.isFeatureEnabled(Features.NODE_LIST) &&
+        !devForceNodeList
+    ) emptyList() else nodes.groupBy { it.group }.toList()
+    val sortType = SettingsMerge.sortType(
+        userSortType,
+        provider.param(Managed.SUBSCRIPTIONS_SORT_TYPE)
+    )
+    return when (sortType) {
+        SettingsMerge.SORT_ALPHABET -> groupsRaw.sortedBy { it.first.lowercase() }
+        SettingsMerge.SORT_PING -> groupsRaw.sortedBy {
+            pings[XrayServiceManager.groupKey(provider.id, it.first)] ?: Long.MAX_VALUE
+        }
+        else -> groupsRaw
+    }
+}
+
+/** Главный экран ТВ, вариант «Две колонки». Все размеры считаются от доступной области. */
+@Composable
+private fun TvMainScreen(
+    providerCards: List<Provider>,
+    providers: List<Provider>,
+    nodesByProvider: Map<String, List<Server>>,
+    pings: Map<String, Long?>,
+    statusSubtitle: String,
+    manualTitle: String,
+    isBusy: Boolean,
+    isConnecting: Boolean,
+    hideConnectButton: Boolean,
+    activeServerId: String?,
+    pickedTargetKey: String,
+    userSortType: String?,
+    userPingResult: String?,
+    devShowAllFeatures: Boolean,
+    devShowDisabledProviders: Boolean,
+    devForceNodeList: Boolean,
+    pingingProviders: Set<String>,
+    pingTestUrl: String?,
+    onPingProvider: (Provider) -> Unit,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onGroupClick: (Provider, Server) -> Unit,
+    onMenuAction: (Provider, ProviderMenuAction) -> Unit,
+    onAddProvider: () -> Unit,
+    onQr: () -> Unit,
+    onSettings: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    toastMessage: String?
+) {
+    var selectedProviderId by remember { mutableStateOf<String?>(null) }
+    val selectedProvider = providerCards.firstOrNull { it.id == selectedProviderId }
+        ?: providerCards.firstOrNull()
+    val selectedNodes = selectedProvider?.let { nodesByProvider[it.id] }.orEmpty()
+    var menuOpen by remember { mutableStateOf(false) }
+    val initialFocus = remember { FocusRequester() }
+    val announceText = selectedProvider
+        ?.takeIf { it.id != LOCAL_PROVIDER_ID && it.isParamEnabled(Managed.ANNOUNCE) }
+        ?.param(Managed.ANNOUNCE)
+        ?.let(::decodeBase64Value)
+        ?.takeIf { it.isNotBlank() }
+    val subStatus = selectedProvider?.takeIf { it.id != LOCAL_PROVIDER_ID }?.let { p ->
+        when {
+            p.isParamEnabled(Managed.X_HWID_LIMIT) -> R.string.sub_devices_limit
+            p.isParamEnabled(Managed.X_HWID_NOT_SUPPORTED) -> R.string.sub_hwid_missing
+            p.isParamEnabled(Managed.X_HWID_ACTIVE) -> R.string.sub_active
+            else -> null
+        }
+    }
+    val disabledByProxyParam = selectedProvider?.let {
+        it.id != LOCAL_PROVIDER_ID && it.isParamEnabled(Managed.PROXY_ENABLE) &&
+            !it.paramBool(Managed.PROXY_ENABLE)
+    } == true
+    val context = LocalContext.current
+    val runtimeState by RuntimeStatus.state.collectAsState()
+    val updateState by UpdateManager.state.collectAsState()
+    val autoUpdateEnabled = UpdateManager.isAutoCheckEnabled(context)
+    var dismissedUpdateVersion by remember { mutableStateOf(TvUpdateDismissed.version) }
+    val pendingUpdateVersion = updateState.version?.takeIf { version ->
+        autoUpdateEnabled &&
+            (updateState.phase == UpdateManager.Phase.READY ||
+                updateState.phase == UpdateManager.Phase.DOWNLOADING) &&
+            dismissedUpdateVersion != version
+    }
+
+    LaunchedEffect(Unit) {
+        repeat(20) {
+            delay(100)
+            val ok = runCatching { initialFocus.requestFocus(); true }.getOrDefault(false)
+            if (ok) return@LaunchedEffect
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Menu && selectedProvider != null) {
+                    menuOpen = true
+                    true
+                } else {
+                    false
+                }
+            }
+    ) {
+        val scale = minOf(maxWidth.value / 1280f, maxHeight.value / 720f).coerceIn(0.7f, 2f)
+        fun d(v: Float) = (v * scale).dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = d(34f), vertical = d(18f))
+        ) {
+            TvHeader(
+                scale = scale,
+                isBusy = isBusy,
+                isConnecting = isConnecting,
+                hideConnectButton = hideConnectButton,
+                statusSubtitle = statusSubtitle,
+                onConnect = onConnect,
+                onDisconnect = onDisconnect,
+                onQr = onQr,
+                onSettings = onSettings,
+                provider = selectedProvider,
+                onOpenUrl = onOpenUrl,
+                announce = announceText,
+                subStatus = subStatus,
+                disabledByProxyParam = disabledByProxyParam
+            )
+            Spacer(Modifier.height(d(10f)))
+            Row(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(d(16f))
+            ) {
+                TvProviderColumn(
+                    modifier = Modifier.weight(0.29f).fillMaxHeight(),
+                    scale = scale,
+                    providerCards = providerCards,
+                    nodesByProvider = nodesByProvider,
+                    selectedProvider = selectedProvider,
+                    manualTitle = manualTitle,
+                    onSelect = { provider ->
+                        selectedProviderId = provider.id
+                        menuOpen = false
+                    },
+                    onOpenMenu = { provider ->
+                        selectedProviderId = provider.id
+                        menuOpen = true
+                    },
+                    onAddProvider = onAddProvider,
+                    pingingProviders = pingingProviders,
+                    onPingProvider = onPingProvider
+                )
+                TvServerColumn(
+                    modifier = Modifier.weight(0.71f).fillMaxHeight(),
+                    scale = scale,
+                    provider = selectedProvider,
+                    nodes = selectedNodes,
+                    providers = providers,
+                    manualTitle = manualTitle,
+                    pings = pings,
+                    isBusy = isBusy,
+                    isConnecting = isConnecting,
+                    connState = runtimeState,
+                    activeServerId = activeServerId,
+                    pickedTargetKey = pickedTargetKey,
+                    userSortType = userSortType,
+                    userPingResult = userPingResult,
+                    devShowAllFeatures = devShowAllFeatures,
+                    devShowDisabledProviders = devShowDisabledProviders,
+                    devForceNodeList = devForceNodeList,
+                    pingingProviders = pingingProviders,
+                    pingTestUrl = pingTestUrl,
+                    onPingProvider = onPingProvider,
+                    initialFocus = initialFocus,
+                    onSelect = onGroupClick,
+                    menuOpen = menuOpen,
+                    onDismissMenu = { menuOpen = false },
+                    onMenuAction = onMenuAction
+                )
+            }
+            Spacer(Modifier.height(d(6f)))
+            TvFooter(
+                scale = scale,
+                isBusy = isBusy,
+                actionsEnabled = selectedProvider != null,
+                onActions = { if (selectedProvider != null) menuOpen = true }
+            )
+        }
+        if (toastMessage != null) {
+            TvToast(
+                message = toastMessage,
+                scale = scale,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = d(34f))
+                    .padding(bottom = d(56f))
+            )
+        }
+        if (pendingUpdateVersion != null) {
+            TvUpdateDialog(
+                scale = scale,
+                state = updateState,
+                version = pendingUpdateVersion,
+                onDismiss = {
+                    TvUpdateDismissed.version = pendingUpdateVersion
+                    dismissedUpdateVersion = pendingUpdateVersion
+                },
+                onDownload = { UpdateManager.downloadNow(context) },
+                onInstall = { path -> UpdateManager.installDownloaded(context, File(path)) }
+            )
+        }
+    }
+}
+
+/** Версия, которую пользователь отложил в ТВ-блоке обновления (до следующего запуска или новой версии). */
+private object TvUpdateDismissed {
+    var version: String? = null
+}
+
+/** ТВ-модалка о доступном обновлении: тёмная карточка поверх затемнённого фона, управление пультом. */
+@Composable
+private fun TvUpdateDialog(
+    scale: Float,
+    state: UpdateManager.State,
+    version: String,
+    onDismiss: () -> Unit,
+    onDownload: () -> Unit,
+    onInstall: (String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val cardShape = RoundedCornerShape(d(22f))
+    val pillShape = RoundedCornerShape(50)
+    val isDownloading = state.phase == UpdateManager.Phase.DOWNLOADING
+    val readyPath = state.readyPath
+    val primaryLabel = stringResource(
+        if (readyPath != null) R.string.update_install_now else R.string.update_download
+    )
+    val titleColor = Color(0xFFF6F2FF)
+    val bodyColor = Color(0xFFC7BFE0)
+    val onAccent = if (scheme.primary.luminance() > 0.5f) Color(0xFF1A132E) else Color.White
+    val primaryFocus = remember { FocusRequester() }
+    val laterFocus = remember { FocusRequester() }
+
+    // Начальный фокус — на основной кнопке; во время загрузки основная недоступна, фокус уходит на «Позже».
+    LaunchedEffect(isDownloading) {
+        val target = if (isDownloading) laterFocus else primaryFocus
+        repeat(20) {
+            delay(50)
+            val ok = runCatching { target.requestFocus(); true }.getOrDefault(false)
+            if (ok) return@LaunchedEffect
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.6f)
+                    .widthIn(max = d(820f))
+                    .clip(cardShape)
+                    .background(Color(0xFF1B1730))
+                    .border(d(1.5f), scheme.primary.copy(alpha = 0.55f), cardShape)
+                    .padding(horizontal = d(34f), vertical = d(28f))
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(d(62f))
+                            .clip(CircleShape)
+                            .background(scheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FileDownload,
+                            contentDescription = null,
+                            tint = onAccent,
+                            modifier = Modifier.size(d(30f))
+                        )
+                    }
+                    Spacer(Modifier.width(d(20f)))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.update_title),
+                            fontSize = f(30f),
+                            lineHeight = f(36f),
+                            fontWeight = FontWeight.Bold,
+                            color = titleColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(d(4f)))
+                        Text(
+                            text = if (readyPath != null) {
+                                stringResource(R.string.update_text, version)
+                            } else {
+                                stringResource(R.string.update_status_available, version)
+                            },
+                            fontSize = f(17f),
+                            lineHeight = f(23f),
+                            color = bodyColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.height(d(18f)))
+                Box(Modifier.padding(start = d(82f))) {
+                    Box(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .background(Color.White.copy(alpha = 0.04f))
+                            .border(d(1f), scheme.primary.copy(alpha = 0.65f), pillShape)
+                            .padding(horizontal = d(18f), vertical = d(8f))
+                    ) {
+                        Text(
+                            text = "${BuildConfig.VERSION_NAME}  →  $version",
+                            fontSize = f(16f),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFE2DAF7),
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(Modifier.height(d(20f)))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(d(1f))
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+                Spacer(Modifier.height(d(16f)))
+                Text(
+                    text = stringResource(R.string.tv_update_recommend),
+                    fontSize = f(16f),
+                    color = bodyColor
+                )
+                Spacer(Modifier.height(d(14f)))
+                if (isDownloading) {
+                    val progress = state.progress.coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(d(6f))
+                            .clip(RoundedCornerShape(50)),
+                        color = scheme.primary,
+                        trackColor = Color(0xFF383152)
+                    )
+                    Spacer(Modifier.height(d(6f)))
+                    Text(
+                        text = stringResource(R.string.tv_update_progress, (progress * 100).toInt()),
+                        fontSize = f(13f),
+                        color = bodyColor
+                    )
+                    Spacer(Modifier.height(d(10f)))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!isDownloading) {
+                            TvKeyHint("OK", primaryLabel, scale)
+                            Spacer(Modifier.width(d(10f)))
+                        }
+                        TvKeyHint("Back", stringResource(R.string.update_later), scale)
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(d(10f)),
+                        modifier = Modifier.tvFocusGroup()
+                    ) {
+                        Button(
+                            onClick = onDismiss,
+                            shape = pillShape,
+                            border = BorderStroke(d(1.5f), Color(0xFF6B6390)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = Color(0xFFEDE8FB)
+                            ),
+                            contentPadding = PaddingValues(horizontal = d(22f), vertical = 0.dp),
+                            modifier = Modifier
+                                .height(d(48f))
+                                .focusRequester(laterFocus)
+                                .tvFocus(shape = pillShape, scale = 1.05f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_later),
+                                fontSize = f(16f),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (readyPath != null) onInstall(readyPath) else onDownload()
+                            },
+                            enabled = !isDownloading,
+                            shape = pillShape,
+                            border = BorderStroke(d(1.5f), Color(0xFFD9CCFF)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.primary,
+                                contentColor = onAccent,
+                                disabledContainerColor = scheme.primary.copy(alpha = 0.35f),
+                                disabledContentColor = Color(0xFFB9B1D2)
+                            ),
+                            contentPadding = PaddingValues(horizontal = d(24f), vertical = 0.dp),
+                            modifier = Modifier
+                                .height(d(48f))
+                                .focusRequester(primaryFocus)
+                                .tvFocus(shape = pillShape, scale = 1.05f)
+                        ) {
+                            Text(
+                                text = primaryLabel,
+                                fontSize = f(16f),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvKeyHint(key: String, label: String, scale: Float) {
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val chipShape = RoundedCornerShape(d(6f))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .clip(chipShape)
+                .border(d(1f), Color(0xFF5B5378), chipShape)
+                .padding(horizontal = d(5f), vertical = d(2f))
+        ) {
+            Text(
+                text = key,
+                fontSize = f(11f),
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFDCD4F3),
+                maxLines = 1
+            )
+        }
+        Spacer(Modifier.width(d(5f)))
+        Text(
+            text = label,
+            fontSize = f(12f),
+            color = Color(0xFFAFA7C9),
+            maxLines = 1
+        )
+    }
+}
+
+/** Всплывающее уведомление ТВ-экрана: крупное, контрастное, выше футера и с отступами от краёв. */
+@Composable
+private fun TvToast(
+    message: String,
+    scale: Float,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val shape = RoundedCornerShape(d(14f))
+    Box(
+        modifier = modifier
+            .widthIn(max = d(720f))
+            .clip(shape)
+            .background(scheme.surface.copy(alpha = 0.96f))
+            .border(d(1.5f), scheme.primary.copy(alpha = 0.8f), shape)
+            .padding(horizontal = d(28f), vertical = d(14f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = message,
+            fontSize = f(17f),
+            lineHeight = f(23f),
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TvHeader(
+    scale: Float,
+    isBusy: Boolean,
+    isConnecting: Boolean,
+    hideConnectButton: Boolean,
+    statusSubtitle: String,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onQr: () -> Unit,
+    onSettings: () -> Unit,
+    provider: Provider?,
+    onOpenUrl: (String) -> Unit,
+    announce: String?,
+    subStatus: Int?,
+    disabledByProxyParam: Boolean
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val statusShape = RoundedCornerShape(d(12f))
+    val hasAnnounce = announce != null || subStatus != null || disabledByProxyParam
+    // Шапка: слева статус, по центру объявление (с уровня иконок/статуса), справа QR и настройки.
+    Row(
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.Top
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = d(310f))
+                .tvFocus(shape = statusShape, scale = 1.015f)
+                .clip(statusShape)
+                .clickable(enabled = !hideConnectButton) {
+                    if (isBusy) onDisconnect() else onConnect()
+                }
+                .padding(horizontal = d(8f), vertical = d(2f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isConnecting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(d(15f)),
+                    strokeWidth = d(2f),
+                    color = ConnectedColor
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(d(15f))
+                        .clip(CircleShape)
+                        .background(
+                            if (isBusy) ConnectedColor else scheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                )
+            }
+            Spacer(Modifier.width(d(10f)))
+            Column(modifier = Modifier.widthIn(max = d(250f))) {
+                Text(
+                    text = stringResource(
+                        when {
+                            isConnecting -> R.string.connecting
+                            isBusy -> R.string.connected
+                            else -> R.string.disconnected
+                        }
+                    ),
+                    fontSize = f(22f),
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (statusSubtitle.isNotBlank()) {
+                    Text(
+                        text = statusSubtitle,
+                        fontSize = f(12f),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (hasAnnounce) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = d(16f))
+            ) {
+                TvAnnouncement(
+                    scale = scale,
+                    announce = announce,
+                    subStatus = subStatus,
+                    disabledByProxyParam = disabledByProxyParam
+                )
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val webPageUrl = provider?.webPageUrl.orEmpty()
+            val supportUrl = provider?.supportUrl.orEmpty()
+            if (webPageUrl.isNotBlank()) {
+                TvHeaderButton(
+                    scale = scale,
+                    icon = Icons.Default.Send,
+                    contentDescription = stringResource(R.string.open_telegram),
+                    onClick = { onOpenUrl(webPageUrl) }
+                )
+                Spacer(Modifier.width(d(10f)))
+            }
+            if (supportUrl.isNotBlank()) {
+                TvHeaderButton(
+                    scale = scale,
+                    icon = Icons.Default.SupportAgent,
+                    contentDescription = stringResource(R.string.open_support),
+                    onClick = { onOpenUrl(supportUrl) }
+                )
+                Spacer(Modifier.width(d(10f)))
+            }
+            TvHeaderButton(
+                scale = scale,
+                icon = Icons.Default.QrCode,
+                contentDescription = stringResource(R.string.share_subscription_title),
+                onClick = onQr
+            )
+            Spacer(Modifier.width(d(10f)))
+            TvHeaderButton(
+                scale = scale,
+                icon = Icons.Default.Settings,
+                contentDescription = stringResource(R.string.settings_title),
+                onClick = onSettings
+            )
+        }
+    }
+}
+
+/** Объявление провайдера в шапке на уровне статуса и кнопок — как в обычном режиме (ProviderCard). */
+@Composable
+private fun TvAnnouncement(
+    scale: Float,
+    announce: String?,
+    subStatus: Int?,
+    disabledByProxyParam: Boolean
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun f(v: Float) = (v * scale).sp
+    fun dd(v: Float) = (v * scale).dp
+    val lightBackground = scheme.background.luminance() > 0.5f
+    val announceColor = if (lightBackground) scheme.onBackground else Color.White
+    val announceHasStatus = announce?.lowercase()?.let {
+        it.contains("статус") || it.contains("status")
+    } == true
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = dd(8f)),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (announce != null) {
+            announceLines(announce).forEach { line ->
+                Text(
+                    text = line,
+                    fontSize = f(11f),
+                    lineHeight = f(14f),
+                    color = announceColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        shadow = if (lightBackground) {
+                            null
+                        } else {
+                            Shadow(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                offset = Offset(0f, 1f),
+                                blurRadius = 3f
+                            )
+                        }
+                    )
+                )
+            }
+        }
+        if (subStatus != null && !announceHasStatus) {
+            Text(
+                text = stringResource(subStatus),
+                fontSize = f(10.5f),
+                color = if (subStatus == R.string.sub_active) scheme.primary else scheme.error,
+                textAlign = TextAlign.Center
+            )
+        }
+        if (disabledByProxyParam) {
+            Text(
+                text = stringResource(R.string.provider_disabled_by_sub),
+                fontSize = f(10.5f),
+                color = scheme.error,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvHeaderButton(
+    scale: Float,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun d(v: Float) = (v * scale).dp
+    val shape = RoundedCornerShape(d(12f))
+    Box(
+        modifier = Modifier
+            .size(d(84f))
+            .tvFocus(shape = shape, scale = 1.05f)
+            .clip(shape)
+            .background(scheme.surface.copy(alpha = 0.85f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = scheme.onSurface,
+            modifier = Modifier.size(d(48f))
+        )
+    }
+}
+
+@Composable
+private fun TvProviderColumn(
+    modifier: Modifier,
+    scale: Float,
+    providerCards: List<Provider>,
+    nodesByProvider: Map<String, List<Server>>,
+    selectedProvider: Provider?,
+    manualTitle: String,
+    onSelect: (Provider) -> Unit,
+    onOpenMenu: (Provider) -> Unit,
+    onAddProvider: () -> Unit,
+    pingingProviders: Set<String>,
+    onPingProvider: (Provider) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val cardShape = RoundedCornerShape(d(20f))
+    Column(
+        modifier = modifier
+            .clip(cardShape)
+            .background(scheme.surface.copy(alpha = 0.72f))
+            .padding(d(14f))
+    ) {
+        Text(
+            text = stringResource(R.string.tv_providers_title),
+            fontSize = f(11.5f),
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (0.8f * scale).sp,
+            color = scheme.primary,
+            modifier = Modifier.padding(start = d(6f), bottom = d(8f))
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            verticalArrangement = Arrangement.spacedBy(d(9f))
+        ) {
+            items(providerCards, key = { it.id }) { provider ->
+                // Кол-во узлов в колонке провайдеров не показываем — только время обновления.
+                val meta = if (provider.id == LOCAL_PROVIDER_ID) {
+                    ""
+                } else if (provider.updatedAt > 0) {
+                    stringResource(R.string.tv_provider_updated, formatTime(provider.updatedAt))
+                } else {
+                    stringResource(R.string.provider_never_updated)
+                }
+                TvProviderRow(
+                    scale = scale,
+                    title = providerDisplayTitle(provider, manualTitle),
+                    meta = meta,
+                    isSelected = provider.id == selectedProvider?.id,
+                    isPinging = provider.id in pingingProviders,
+                    onClick = { onSelect(provider) },
+                    onMenu = { onOpenMenu(provider) },
+                    onPing = { onPingProvider(provider) }
+                )
+            }
+        }
+        Spacer(Modifier.height(d(10f)))
+        val addShape = RoundedCornerShape(d(14f))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocus(shape = addShape, scale = 1.02f)
+                .clip(addShape)
+                .background(scheme.surface.copy(alpha = 0.55f))
+                .border(d(1f), scheme.primary.copy(alpha = 0.5f), addShape)
+                .clickable(onClick = onAddProvider)
+                .padding(horizontal = d(10f), vertical = d(9f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(d(32f))
+                    .clip(CircleShape)
+                    .background(scheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = null,
+                    tint = scheme.primary,
+                    modifier = Modifier.size(d(18f))
+                )
+            }
+            Spacer(Modifier.width(d(10f)))
+            Text(
+                text = stringResource(R.string.add_provider),
+                fontSize = f(14f),
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.height(d(10f)))
+        Text(
+            text = stringResource(R.string.tv_providers_hint),
+            fontSize = f(10f),
+            lineHeight = f(14f),
+            color = scheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun TvProviderRow(
+    scale: Float,
+    title: String,
+    meta: String,
+    isSelected: Boolean,
+    isPinging: Boolean,
+    onClick: () -> Unit,
+    onMenu: () -> Unit,
+    onPing: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val shape = RoundedCornerShape(d(14f))
+    val menuShape = RoundedCornerShape(d(9f))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocus(shape = shape, scale = 1.02f)
+            .clip(shape)
+            .background(
+                if (isSelected) scheme.primary.copy(alpha = 0.10f)
+                else scheme.surface.copy(alpha = 0.55f)
+            )
+            .border(
+                width = if (isSelected) d(2f) else d(1f),
+                color = if (isSelected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.45f),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = d(9f), vertical = d(8f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(d(32f))
+                .clip(CircleShape)
+                .background(
+                    if (isSelected) scheme.primary.copy(alpha = 0.22f)
+                    else scheme.onSurfaceVariant.copy(alpha = 0.18f)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = tvGroupAvatar(title),
+                fontSize = f(11.5f),
+                fontWeight = FontWeight.Bold,
+                color = if (isSelected) scheme.primary else scheme.onSurface,
+                maxLines = 1
+            )
+        }
+        Spacer(Modifier.width(d(9f)))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = f(14.5f),
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = meta,
+                fontSize = f(10f),
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(d(4f)))
+        // Общий пинг провайдера: как кнопка Speed в шапке карточки обычного режима.
+        Box(
+            modifier = Modifier
+                .size(d(30f))
+                .tvFocus(shape = menuShape, scale = 1.08f)
+                .clip(menuShape)
+                .clickable(onClick = onPing),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isPinging) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(d(16f)),
+                    strokeWidth = d(2f),
+                    color = scheme.primary
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Speed,
+                    contentDescription = stringResource(R.string.ping_servers),
+                    tint = scheme.primary,
+                    modifier = Modifier.size(d(18f))
+                )
+            }
+        }
+        Spacer(Modifier.width(d(2f)))
+        Box(
+            modifier = Modifier
+                .size(d(30f))
+                .tvFocus(shape = menuShape, scale = 1.08f)
+                .clip(menuShape)
+                .clickable(onClick = onMenu),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = stringResource(R.string.more_actions),
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size(d(18f))
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvServerColumn(
+    modifier: Modifier,
+    scale: Float,
+    provider: Provider?,
+    nodes: List<Server>,
+    providers: List<Provider>,
+    manualTitle: String,
+    pings: Map<String, Long?>,
+    isBusy: Boolean,
+    isConnecting: Boolean,
+    connState: ConnState,
+    activeServerId: String?,
+    pickedTargetKey: String,
+    userSortType: String?,
+    userPingResult: String?,
+    devShowAllFeatures: Boolean,
+    devShowDisabledProviders: Boolean,
+    devForceNodeList: Boolean,
+    pingingProviders: Set<String>,
+    pingTestUrl: String?,
+    onPingProvider: (Provider) -> Unit,
+    initialFocus: FocusRequester,
+    onSelect: (Provider, Server) -> Unit,
+    menuOpen: Boolean,
+    onDismissMenu: () -> Unit,
+    onMenuAction: (Provider, ProviderMenuAction) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val cardShape = RoundedCornerShape(d(20f))
+    Column(
+        modifier = modifier
+            .clip(cardShape)
+            .background(scheme.surface.copy(alpha = 0.72f))
+            .padding(d(14f))
+    ) {
+        if (provider == null) {
+            Text(
+                text = stringResource(R.string.no_servers),
+                fontSize = f(13f),
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(d(8f))
+            )
+            return@Column
+        }
+        val disabledBySub = provider.isParamEnabled(Managed.PROXY_ENABLE) &&
+            !provider.paramBool(Managed.PROXY_ENABLE)
+        val hiddenBySub = disabledBySub && !devShowDisabledProviders
+        val groups = tvProviderGroups(
+            provider, nodes, pings, userSortType, devShowDisabledProviders, devForceNodeList
+        )
+        val realIndex = providers.indexOfFirst { it.id == provider.id }
+        val pinLocked = provider.isParamEnabled(Managed.SUBSCRIPTION_PIN) &&
+            provider.paramBool(Managed.SUBSCRIPTION_PIN)
+        val pingAsIcon = SettingsMerge.pingResult(
+            userPingResult,
+            provider.param(Managed.PING_RESULT)?.takeIf { provider.isParamEnabled(Managed.PING_RESULT) },
+            DataStoreManager.DEFAULT_PING_RESULT
+        ) == SettingsMerge.PING_RESULT_ICON
+        fun groupKeyOf(rawGroup: String) = XrayServiceManager.groupKey(provider.id, rawGroup)
+        fun targetKeyOf(rawGroup: String, groupNodes: List<Server>): String =
+            if (provider.id == LOCAL_PROVIDER_ID || rawGroup.isBlank()) {
+                groupNodes.firstOrNull()?.id.orEmpty()
+            } else {
+                groupKeyOf(rawGroup)
+            }
+        fun isRowActive(rawGroup: String, groupNodes: List<Server>): Boolean {
+            val key = groupKeyOf(rawGroup)
+            val target = targetKeyOf(rawGroup, groupNodes)
+            return activeServerId == key || activeServerId == target
+        }
+        fun isRowPicked(rawGroup: String, groupNodes: List<Server>): Boolean {
+            val key = groupKeyOf(rawGroup)
+            val target = targetKeyOf(rawGroup, groupNodes)
+            return pickedTargetKey == key || pickedTargetKey == target
+        }
+        val currentKey = if (isBusy) activeServerId else pickedTargetKey.ifBlank { activeServerId }
+        val selectedEntry = groups.firstOrNull { (raw, gn) ->
+            isRowActive(raw, gn) || isRowPicked(raw, gn) ||
+                targetKeyOf(raw, gn) == currentKey || groupKeyOf(raw) == currentKey
+        }
+        val bestGroup = groups
+            .mapNotNull { (raw, gn) ->
+                val ms = pings[groupKeyOf(raw)] ?: gn.firstOrNull()?.let { pings[it.id] }
+                if (ms != null && gn.isNotEmpty()) Triple(raw, gn, ms) else null
+            }
+            .minByOrNull { it.third }
+        // Пункта «Авто» в TV-списке нет (его нет в подписке): фокус — на выбранной
+        // строке, иначе на лучшей по пингу, иначе на первой группе.
+        val focusEntry = selectedEntry
+            ?: bestGroup?.let { it.first to it.second }
+            ?: groups.firstOrNull()
+        val focusKey = focusEntry?.let { (raw, gn) ->
+            if (provider.id == LOCAL_PROVIDER_ID || raw.isBlank()) targetKeyOf(raw, gn) else groupKeyOf(raw)
+        }.orEmpty()
+
+        if (menuOpen) {
+            ProviderMenu(
+                expanded = true,
+                provider = provider,
+                canMoveUp = realIndex > 0,
+                canMoveDown = realIndex in 0 until providers.lastIndex,
+                pinLocked = pinLocked,
+                onDismiss = onDismissMenu,
+                onAction = { action -> onMenuAction(provider, action) },
+                devShowAllFeatures = devShowAllFeatures
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = d(4f), vertical = d(2f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.tv_servers_groups_title),
+                fontSize = f(18f),
+                fontWeight = FontWeight.Bold,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(d(10f)))
+            // Общий пинг выбранного провайдера (как Speed в шапке карточки обычного режима).
+            val pingShape = RoundedCornerShape(d(10f))
+            Box(
+                modifier = Modifier
+                    .size(d(32f))
+                    .tvFocus(shape = pingShape, scale = 1.08f)
+                    .clip(pingShape)
+                    .clickable { onPingProvider(provider) },
+                contentAlignment = Alignment.Center
+            ) {
+                if (provider.id in pingingProviders) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(d(17f)),
+                        strokeWidth = d(2f),
+                        color = scheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Speed,
+                        contentDescription = stringResource(R.string.ping_servers),
+                        tint = scheme.primary,
+                        modifier = Modifier.size(d(20f))
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(d(8f)))
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            verticalArrangement = Arrangement.spacedBy(d(8f))
+        ) {
+            if (groups.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        text = stringResource(
+                            if (hiddenBySub) R.string.provider_disabled_by_sub else R.string.no_servers
+                        ),
+                        fontSize = f(13f),
+                        color = if (hiddenBySub) scheme.error else scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = d(8f), vertical = d(12f))
+                    )
+                }
+            }
+            items(groups, key = { it.first }) { (rawGroup, groupNodes) ->
+                val groupKey = groupKeyOf(rawGroup)
+                val targetKey = targetKeyOf(rawGroup, groupNodes)
+                val title = if (provider.id == LOCAL_PROVIDER_ID) {
+                    MANUAL_GROUP_TITLE
+                } else {
+                    rawGroup.ifBlank { providerDisplayTitle(provider, manualTitle) }
+                }
+                val description = groupNodes.firstOrNull { it.groupDescription.isNotBlank() }?.groupDescription
+                    ?: groupNodes.firstOrNull()?.let { protocolSummary(it) }.orEmpty()
+                val subtitle = description.ifBlank {
+                    stringResource(R.string.tv_group_nodes, groupNodes.size)
+                }
+                val pingValue = pings[groupKey] ?: if (targetKey != groupKey) pings[targetKey] else null
+                val hasPing = pings.containsKey(groupKey) ||
+                    (targetKey != groupKey && pings.containsKey(targetKey))
+                val rowActive = isRowActive(rawGroup, groupNodes)
+                val rowPicked = isRowPicked(rawGroup, groupNodes)
+                val isActive = isBusy && !isConnecting && rowActive
+                val isConnectingRow = isConnecting && rowActive
+                val isErrorRow = connState == ConnState.ERROR && rowActive
+                val isSelected = !isBusy && rowPicked
+                val rowFocusKey = if (provider.id == LOCAL_PROVIDER_ID || rawGroup.isBlank()) {
+                    targetKey
+                } else {
+                    groupKey
+                }
+                val first = groupNodes.firstOrNull()
+                val flag = tvGroupFlag(title)
+                val displayTitle = if (flag != null) tvStripFlags(title).ifBlank { title } else title
+                TvServerRow(
+                    scale = scale,
+                    title = displayTitle,
+                    subtitle = subtitle,
+                    avatar = flag ?: tvGroupAvatar(title),
+                    avatarIsFlag = flag != null,
+                    avatarColor = TvAvatarPalette[
+                        (title.hashCode() and 0x7fffffff) % TvAvatarPalette.size
+                    ],
+                    isStar = false,
+                    pingValue = pingValue,
+                    showPing = hasPing,
+                    pingAsIcon = pingAsIcon,
+                    isActive = isActive,
+                    isConnecting = isConnectingRow,
+                    isError = isErrorRow,
+                    isSelected = isSelected,
+                    isInitialFocus = rowFocusKey == focusKey,
+                    focusRequester = initialFocus,
+                    pingHost = first?.address,
+                    pingPort = first?.port ?: 0,
+                    pingTestUrl = pingTestUrl,
+                    onClick = { if (first != null) onSelect(provider, first) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvServerRow(
+    scale: Float,
+    title: String,
+    subtitle: String,
+    avatar: String,
+    avatarIsFlag: Boolean = false,
+    avatarColor: Color,
+    isStar: Boolean,
+    pingValue: Long?,
+    showPing: Boolean,
+    pingAsIcon: Boolean,
+    isActive: Boolean,
+    isConnecting: Boolean,
+    isError: Boolean,
+    isSelected: Boolean,
+    isInitialFocus: Boolean,
+    focusRequester: FocusRequester,
+    pingHost: String? = null,
+    pingPort: Int = 0,
+    pingTestUrl: String? = null,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val pingScope = rememberCoroutineScope()
+    var pingBusy by remember { mutableStateOf(false) }
+    var localPing by remember { mutableStateOf<Long?>(null) }
+    val shownPing = localPing ?: pingValue
+    val hasPingNow = showPing || localPing != null
+    // Пинг строки — как в обычном режиме: по первому узлу группы через туннель.
+    val canPing = !pingHost.isNullOrBlank() && pingPort > 0
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val shape = RoundedCornerShape(d(14f))
+    val highlighted = isActive || isSelected
+    val dark = scheme.background.luminance() < 0.5f
+    val pingColor = when {
+        shownPing == null -> scheme.onSurfaceVariant
+        shownPing < 150 -> if (dark) Color(0xFF7BD88F) else Color(0xFF1B7F3B)
+        shownPing < 400 -> if (dark) Color(0xFFF3C64E) else Color(0xFF8A6D00)
+        else -> if (dark) Color(0xFFF08A85) else Color(0xFFB3261E)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isInitialFocus) Modifier.focusRequester(focusRequester) else Modifier)
+            .tvFocus(shape = shape, scale = 1.015f)
+            .clip(shape)
+            .background(
+                when {
+                    isActive -> scheme.primary.copy(alpha = 0.14f)
+                    isSelected -> scheme.primary.copy(alpha = 0.08f)
+                    else -> scheme.surface.copy(alpha = 0.6f)
+                }
+            )
+            .border(
+                width = if (highlighted) d(2f) else d(1f),
+                color = if (highlighted) scheme.primary else scheme.outlineVariant.copy(alpha = 0.40f),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = d(12f), vertical = d(8f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(d(34f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = avatar,
+                fontSize = if (avatarIsFlag) f(24f) else if (isStar) f(16f) else f(14f),
+                fontWeight = if (avatarIsFlag) FontWeight.Normal else FontWeight.Bold,
+                color = if (avatarIsFlag) Color.Unspecified else avatarColor,
+                maxLines = 1
+            )
+        }
+        Spacer(Modifier.width(d(11f)))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = f(15f),
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (isActive) scheme.primary else scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = f(10.5f),
+                color = if (isActive) scheme.primary.copy(alpha = 0.8f) else scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(d(8f)))
+        if (canPing) {
+            val chipShape = RoundedCornerShape(d(999f))
+            Box(
+                modifier = Modifier
+                    .tvFocus(shape = chipShape, scale = 1.06f)
+                    .clip(chipShape)
+                    .background(scheme.primary.copy(alpha = 0.14f))
+                    .clickable(enabled = !pingBusy) {
+                        pingBusy = true
+                        pingScope.launch {
+                            localPing = NetPing.tcpLatency(
+                                host = pingHost!!,
+                                port = pingPort,
+                                timeoutMs = 5000,
+                                viaTunnel = true,
+                                testUrl = pingTestUrl?.ifBlank { null }
+                            )
+                            pingBusy = false
+                        }
+                    }
+                    .padding(horizontal = d(8f), vertical = d(4f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (pingBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(d(12f)),
+                        strokeWidth = d(2f),
+                        color = scheme.primary
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.ping_action),
+                        fontSize = f(10f),
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.primary,
+                        maxLines = 1
+                    )
+                }
+            }
+            Spacer(Modifier.width(d(6f)))
+        }
+        when {
+            isConnecting -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(d(16f)),
+                    strokeWidth = d(2f),
+                    color = scheme.primary
+                )
+            }
+            isActive || isError -> {
+                if (hasPingNow) {
+                    TvPingPill(
+                        scale = scale,
+                        pingValue = shownPing,
+                        pingColor = pingColor
+                    )
+                    Spacer(Modifier.width(d(8f)))
+                }
+                val okColor = if (dark) Color(0xFF2E9E5B) else Color(0xFF1B7F3B)
+                val errColor = if (dark) Color(0xFFD64545) else Color(0xFFB3261E)
+                Box(
+                    modifier = Modifier
+                        .size(d(24f))
+                        .clip(CircleShape)
+                        .background(if (isError) errColor else okColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isError) {
+                        Text(
+                            text = "✕",
+                            fontSize = f(13f),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            else -> {
+                if (hasPingNow) {
+                    if (pingAsIcon) {
+                        Box(
+                            modifier = Modifier
+                                .size(d(10f))
+                                .clip(CircleShape)
+                                .background(pingColor)
+                        )
+                    } else {
+                        TvPingPill(
+                            scale = scale,
+                            pingValue = shownPing,
+                            pingColor = pingColor
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvPingPill(
+    scale: Float,
+    pingValue: Long?,
+    pingColor: Color
+) {
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(d(999f)))
+            .background(pingColor.copy(alpha = 0.18f))
+            .padding(horizontal = d(10f), vertical = d(3f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = pingValue?.let { "$it мс" } ?: stringResource(R.string.ping_not_available),
+            fontSize = f(10.5f),
+            fontWeight = FontWeight.Medium,
+            color = pingColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun TvFooter(
+    scale: Float,
+    isBusy: Boolean,
+    actionsEnabled: Boolean,
+    onActions: () -> Unit
+) {
+    fun d(v: Float) = (v * scale).dp
+    val okColor = if (isBusy) MaterialTheme.colorScheme.error else Color.Unspecified
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TvKeyHint(
+            scale = scale,
+            key = stringResource(R.string.tv_footer_ok),
+            label = stringResource(
+                if (isBusy) R.string.tv_footer_disconnect else R.string.tv_footer_connect
+            ),
+            color = okColor
+        )
+        Spacer(Modifier.width(d(18f)))
+        TvKeyHint(scale, "◀▶", stringResource(R.string.tv_footer_columns))
+        Spacer(Modifier.width(d(18f)))
+        TvKeyHint(
+            scale = scale,
+            key = "≡",
+            label = stringResource(R.string.tv_footer_actions),
+            onClick = if (actionsEnabled) onActions else null
+        )
+    }
+}
+
+@Composable
+private fun TvKeyHint(
+    scale: Float,
+    key: String,
+    label: String,
+    color: Color = Color.Unspecified,
+    onClick: (() -> Unit)? = null
+) {
+    val scheme = MaterialTheme.colorScheme
+    val accent = if (color == Color.Unspecified) scheme.primary else color
+    fun d(v: Float) = (v * scale).dp
+    fun f(v: Float) = (v * scale).sp
+    val shape = RoundedCornerShape(d(8f))
+    Row(
+        modifier = Modifier.then(
+            if (onClick != null) {
+                Modifier
+                    .tvFocus(shape = shape, scale = 1.04f)
+                    .clip(shape)
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = d(4f), vertical = d(2f))
+            } else {
+                Modifier.padding(horizontal = d(4f), vertical = d(2f))
+            }
+        ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(accent.copy(alpha = 0.08f))
+                .border(d(1f), accent.copy(alpha = 0.45f), shape)
+                .padding(horizontal = d(8f), vertical = d(3f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = key,
+                fontSize = f(10.5f),
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1
+            )
+        }
+        Spacer(Modifier.width(d(6f)))
+        Text(
+            text = label,
+            fontSize = f(11.5f),
+            color = if (color == Color.Unspecified) scheme.onSurfaceVariant else accent,
+            maxLines = 1
+        )
+    }
+}

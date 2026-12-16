@@ -823,8 +823,37 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         val providers = loadProviders().filter { it.id != providerId }
         saveProviders(providers)
         val servers = loadServers()
+        val removed = servers.filter { it.providerId == providerId }
         val remaining = servers.filter { it.providerId != providerId }
         saveServers(remaining)
+        // Цели, которые после удаления больше не указывают на существующий узел/группу,
+        // сбрасываем: после повторного добавления подписки подпись статуса на ТВ должна
+        // быть пустой до реального подключения, даже если id совпадут.
+        val remainingIds = remaining.map { it.id }.toSet()
+        val remainingProviderIds = providers.map { it.id }.toSet()
+        fun stillValid(key: String?): Boolean {
+            if (key.isNullOrBlank()) return false
+            if (!key.startsWith("group:")) return key in remainingIds
+            val rest = key.removePrefix("group:")
+            val sep = rest.indexOf('|')
+            if (sep <= 0) return false
+            val pid = rest.substring(0, sep)
+            val grp = rest.substring(sep + 1)
+            return pid in remainingProviderIds &&
+                remaining.any { it.providerId == pid && (grp.isBlank() || it.group == grp) }
+        }
+        val data = context.dataStore.data.first()
+        val lastId = data[LAST_SERVER_KEY]
+        val pickedTarget = data[PICKED_TARGET_KEY]
+        val clearLast = lastId != null && !stillValid(lastId)
+        val clearPicked = !pickedTarget.isNullOrEmpty() && !stillValid(pickedTarget)
+        if (clearLast || clearPicked) {
+            context.dataStore.edit { prefs ->
+                if (clearLast) prefs.remove(LAST_SERVER_KEY)
+                if (clearPicked) prefs.remove(PICKED_TARGET_KEY)
+            }
+            AppLog.i(TAG, "deleteProvider: очищены устаревшие цели, удалён провайдер $providerId")
+        }
         AppLog.i(TAG, "deleteProvider: id=$providerId, узлов удалено ${servers.size - remaining.size}")
     }
 

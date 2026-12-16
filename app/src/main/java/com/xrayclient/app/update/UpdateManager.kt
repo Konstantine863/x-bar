@@ -94,6 +94,13 @@ object UpdateManager {
 
     fun setAutoCheckEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_CHECK, enabled).apply()
+        if (!enabled) {
+            cancelNotification(context)
+            val current = _state.value
+            if (current.phase == Phase.READY || current.phase == Phase.DOWNLOADING) {
+                _state.value = State()
+            }
+        }
     }
 
     fun isPrefetchEnabled(context: Context): Boolean =
@@ -113,6 +120,7 @@ object UpdateManager {
         }
         if (!isAutoCheckEnabled(context)) {
             AppLog.d(TAG, "обновления: автообновление выключено")
+            cancelNotification(context)
             return
         }
         val p = prefs(context)
@@ -372,6 +380,8 @@ object UpdateManager {
     }
 
     private fun notifyAvailable(context: Context, release: Release, apk: File?) {
+        // Выключенное автообновление = никаких системных уведомлений, в том числе после ручной проверки.
+        if (!isAutoCheckEnabled(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -459,4 +469,3 @@ object UpdateManager {
         }
     }
 }
-

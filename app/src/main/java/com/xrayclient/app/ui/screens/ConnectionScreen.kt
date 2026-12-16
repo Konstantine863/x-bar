@@ -18,6 +18,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -36,6 +38,8 @@ import com.xrayclient.app.ui.components.GradientButton
 import com.xrayclient.app.ui.components.GradientTitle
 import com.xrayclient.app.ui.components.XrayBackground
 import com.xrayclient.app.ui.components.PulseDot
+import com.xrayclient.app.ui.tv.LocalTvMode
+import com.xrayclient.app.ui.tv.tvFocus
 import com.xrayclient.app.util.AppLog
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -56,6 +60,12 @@ fun ConnectionScreen(
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
 
     val state by RuntimeStatus.state.collectAsState()
+    // На ТВ фокус сразу на главной кнопке: иначе пульт начинает с верхней панели.
+    val tvActive = LocalTvMode.current
+    val connectFocus = remember { FocusRequester() }
+    LaunchedEffect(tvActive) {
+        if (tvActive) runCatching { connectFocus.requestFocus() }
+    }
     val activeServerId by RuntimeStatus.serverId.collectAsState()
     val upload by RuntimeStatus.upload.collectAsState()
     val download by RuntimeStatus.download.collectAsState()
@@ -256,7 +266,10 @@ fun ConnectionScreen(
             } else {
                 GradientButton(
                     text = stringResource(R.string.connect),
-                    onClick = { connect() }
+                    onClick = { connect() },
+                    modifier = Modifier
+                        .tvFocus()
+                        .focusRequester(connectFocus)
                 )
             }
 
