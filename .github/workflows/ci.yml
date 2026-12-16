@@ -205,21 +205,39 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ci-artifacts
-          releases=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=2")
+          releases=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20")
           count=$(jq 'length' <<<"$releases")
           if [ "$count" -lt 2 ]; then
             echo "::error::Нужны минимум 2 релиза (текущий и предыдущий), найдено: $count"
             exit 1
           fi
-          prev_tag=$(jq -r '.[1].tag_name' <<<"$releases")
-          prev_url=$(jq -r '.[1].assets[] | select(.name | endswith(".apk")) | .browser_download_url' <<<"$releases" | head -n1)
-          if [ -z "$prev_url" ] || [ "$prev_url" = "null" ]; then
-            echo "::error::У предыдущего релиза $prev_tag нет APK-ассета"
+          # Эмулятор x86_64 не ставит release-APK без x86_64 (с 1.0.13 release
+          # собирается только под ARM). Берём самый свежий предыдущий релиз,
+          # APK которого содержит x86_64.
+          prev_tag=""
+          prev_url=""
+          while IFS=$'\t' read -r tag url; do
+            [ -z "$url" ] && continue
+            echo "Пробуем предыдущий релиз: $tag"
+            if ! curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "$url" -o ci-artifacts/previous.apk; then
+              echo "::warning::Не удалось скачать APK $tag, пробуем следующий релиз"
+              rm -f ci-artifacts/previous.apk
+              continue
+            fi
+            if unzip -l ci-artifacts/previous.apk | grep -q 'lib/x86_64/'; then
+              prev_tag="$tag"
+              prev_url="$url"
+              break
+            fi
+            echo "::warning::В APK $tag нет x86_64 — пропускаем для x86_64-эмулятора"
+            rm -f ci-artifacts/previous.apk
+          done < <(jq -r '.[1:][] | .tag_name as $t | .assets[] | select(.name | endswith(".apk")) | [$t, .browser_download_url] | @tsv' <<<"$releases")
+          if [ -z "$prev_tag" ] || [ -z "$prev_url" ]; then
+            echo "::error::Не найден предыдущий релиз с APK, содержащим x86_64"
             exit 1
           fi
-          echo "Предыдущий релиз: $prev_tag"
+          echo "Предыдущий релиз: $prev_tag (x86_64)"
           echo "prev_tag=$prev_tag" >> "$GITHUB_ENV"
-          curl -fsSL "$prev_url" -o ci-artifacts/previous.apk
           ls -l ci-artifacts
 
           # Эмулятор/CI генерирует свой debug-ключ, а релиз подписан ключом
