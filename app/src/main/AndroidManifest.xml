@@ -61,14 +61,6 @@
                 <data android:scheme="socks" />
             </intent-filter>
 
-            <!-- Импорт подписки по ссылке incy://import/<subscription-url> -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="incy" android:host="import" />
-            </intent-filter>
-
             <!-- Долгое нажатие на плитку (Android 13+) открывает приложение -->
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />

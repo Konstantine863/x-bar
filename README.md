@@ -119,18 +119,10 @@ Merged branches are kept, not deleted: they are the history of the task and the 
 
 ## Install
 
-1. Download the latest APK: [X-BAR.apk](https://github.com/Konstantine863/x-bar/releases/latest/download/X-BAR.apk) — one permanent link that always serves the newest release.
-2. Alternatively, open the [Releases](https://github.com/Konstantine863/x-bar/releases/latest) page.
+1. Open the [Releases](https://github.com/Konstantine863/x-bar/releases/latest) page.
+2. Download the latest `X-BAR-*.apk` (`1.0.2` at the time of writing).
 3. Allow installation from unknown sources for your browser/file manager when prompted.
 4. Launch the app and confirm the Android VPN permission request.
-
-## Subscription links
-
-X-BAR opens `incy://import/<subscription-url>` links and immediately imports the subscription. The http(s) URL may be written as is or percent-encoded:
-
-```
-incy://import/https://panel.example.com/sub/TOKEN
-```
 
 ## Screenshots
 
@@ -324,18 +316,10 @@ Merged branches are kept, not deleted: they are the history of the task and the 
 
 ## Install
 
-1. Скачайте последнюю версию: [X-BAR.apk](https://github.com/Konstantine863/x-bar/releases/latest/download/X-BAR.apk) — одна постоянная ссылка на самый свежий релиз.
-2. Или откройте страницу [Releases](https://github.com/Konstantine863/x-bar/releases/latest).
-3. Разрешите установку из неизвестных источников для браузера/файлового менеджера.
-4. Запустите приложение и подтвердите запрос разрешения на VPN.
-
-## Ссылки на подписку
-
-X-BAR открывает ссылки `incy://import/<subscription-url>` и сразу импортирует подписку. Ссылка http(s) может быть написана как есть или в percent-encoding:
-
-```
-incy://import/https://panel.example.com/sub/TOKEN
-```
+1. Open the [Releases](https://github.com/Konstantine863/x-bar/releases/latest) page.
+2. Download the latest `X-BAR-*.apk` (`1.0.2` at the time of writing).
+3. Allow installation from unknown sources for your browser/file manager when prompted.
+4. Launch the app and confirm the Android VPN permission request.
 
 ## Screenshots
 

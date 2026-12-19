@@ -172,12 +172,7 @@ private sealed interface ConnectTarget {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ServerListScreen(
-    navController: NavController,
-    mainTextColor: Int? = null,
-    pendingImportUrl: String? = null,
-    onPendingImportConsumed: () -> Unit = {}
-) {
+fun ServerListScreen(navController: NavController, mainTextColor: Int? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dataStoreManager = remember { DataStoreManager(context.applicationContext) }
@@ -679,15 +674,6 @@ fun ServerListScreen(
             } finally {
                 isAddingProvider = false
             }
-        }
-    }
-
-    // Автоматический импорт подписки из incy://import/...
-    LaunchedEffect(pendingImportUrl, isAddingProvider) {
-        val url = pendingImportUrl?.trim()
-        if (!url.isNullOrEmpty() && !isAddingProvider) {
-            addProvider(url)
-            onPendingImportConsumed()
         }
     }
 

@@ -108,9 +108,7 @@ jobs:
           set -euo pipefail
           version_name="${GITHUB_REF_NAME#v}"
           cp app/build/outputs/apk/release/app-release.apk "X-BAR-${version_name}.apk"
-          # Постоянная ссылка releases/latest/download/X-BAR.apk всегда указывает на этот файл.
-          cp app/build/outputs/apk/release/app-release.apk X-BAR.apk
-          ls -l "X-BAR-${version_name}.apk" X-BAR.apk
+          ls -l "X-BAR-${version_name}.apk"
 
       # Тело релиза берём из файла: короткие разделы «что нового», файлы и сборка.
       - name: Check release notes
@@ -127,8 +125,6 @@ jobs:
         with:
           name: ${{ steps.version.outputs.name }}
           tag_name: ${{ github.ref_name }}
-          files: |
-            X-BAR-*.apk
-            X-BAR.apk
+          files: X-BAR-*.apk
           body_path: docs/releases/${{ github.ref_name }}.md
           fail_on_unmatched_files: true
