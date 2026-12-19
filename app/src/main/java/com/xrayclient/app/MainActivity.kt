@@ -55,12 +55,14 @@ import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.ui.theme.backgroundStyleOf
 import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
+import com.xrayclient.app.util.parseIncyImportLink
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
 
     private var pendingUrl by mutableStateOf<String?>(null)
+    private var pendingImportUrl by mutableStateOf<String?>(null)
     private val dataStoreManager by lazy { DataStoreManager(applicationContext) }
 
     private data class InitialAppearance(
@@ -158,6 +160,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     XrayApp(
                         pendingUrl = pendingUrl,
+                        pendingImportUrl = pendingImportUrl,
                         darkMode = darkMode,
                         themeName = themeName,
                         onDarkModeChange = { enabled ->
@@ -185,7 +188,8 @@ class MainActivity : ComponentActivity() {
                             menuTextColor = argb
                             lifecycleScope.launch { dataStoreManager.saveMenuTextColor(argb ?: -1) }
                         },
-                        onPendingUrlConsumed = { pendingUrl = null }
+                        onPendingUrlConsumed = { pendingUrl = null },
+                        onPendingImportConsumed = { pendingImportUrl = null }
                     )
                 }
             }
@@ -217,6 +221,16 @@ class MainActivity : ComponentActivity() {
         }
         if (scheme in NETWORK_SCHEMES && data.host.isNullOrBlank()) {
             AppLog.w(TAG, "[UI] ссылка отклонена: нет хоста")
+            return
+        }
+        if (scheme == "incy") {
+            val importUrl = parseIncyImportLink(raw)
+            if (importUrl == null) {
+                AppLog.w(TAG, "[UI] incy-ссылка отклонена: ожидается incy://import/<http(s)-url>")
+                return
+            }
+            pendingImportUrl = importUrl
+            AppLog.i(TAG, "[UI] incy-ссылка принята, открываю импорт подписки")
             return
         }
         if (scheme in SUPPORTED_SCHEMES) {
@@ -267,6 +281,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun XrayApp(
     pendingUrl: String?,
+    pendingImportUrl: String?,
     darkMode: Boolean,
     themeName: String,
     onDarkModeChange: (Boolean) -> Unit,
@@ -279,7 +294,8 @@ fun XrayApp(
     onTextColorChange: (Int?) -> Unit,
     menuTextColor: Int?,
     onMenuTextColorChange: (Int?) -> Unit,
-    onPendingUrlConsumed: () -> Unit
+    onPendingUrlConsumed: () -> Unit,
+    onPendingImportConsumed: () -> Unit
 ) {
     val navController = rememberNavController()
 
@@ -289,6 +305,16 @@ fun XrayApp(
                 launchSingleTop = true
             }
             onPendingUrlConsumed()
+        }
+    }
+
+    // incy://import/... всегда открывает главный экран; импорт запускает ServerListScreen.
+    LaunchedEffect(pendingImportUrl) {
+        if (!pendingImportUrl.isNullOrBlank()) {
+            navController.navigate("servers") {
+                popUpTo("servers") { inclusive = false }
+                launchSingleTop = true
+            }
         }
     }
 
@@ -309,7 +335,12 @@ fun XrayApp(
         composable("servers") {
             val mainColor = textColor?.let { Color(it) } ?: LocalDefaultTextColor.current
             CompositionLocalProvider(LocalContentColor provides mainColor) {
-                ServerListScreen(navController = navController, mainTextColor = textColor)
+                ServerListScreen(
+                    navController = navController,
+                    mainTextColor = textColor,
+                    pendingImportUrl = pendingImportUrl,
+                    onPendingImportConsumed = onPendingImportConsumed
+                )
             }
         }
         composable(
