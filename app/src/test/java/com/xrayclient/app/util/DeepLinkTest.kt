@@ -8,27 +8,28 @@ class DeepLinkTest {
     @Test
     fun parsesRawSubscriptionUrlWithoutDoubleDecoding() {
         val sub = "https://sub.example/path?token=a%2Bb&x=1"
-        assertEquals(sub, parseIncyImportLink("incy://import/$sub"))
+        assertEquals(sub, parseXbarImportLink("xbar://import/$sub"))
     }
 
     @Test
     fun decodesEncodedSubscriptionUrlOnce() {
         val sub = "https://sub.example/path?token=a%2Bb&x=1"
         val encoded = java.net.URLEncoder.encode(sub, Charsets.UTF_8.name())
-        assertEquals(sub, parseIncyImportLink("incy://import/$encoded"))
+        assertEquals(sub, parseXbarImportLink("xbar://import/$encoded"))
     }
 
     @Test
     fun preservesPlusInEncodedLink() {
-        val link = "incy://import/https%3A%2F%2Fsub.example%2F?token=a+b"
-        assertEquals("https://sub.example/?token=a+b", parseIncyImportLink(link))
+        val link = "xbar://import/https%3A%2F%2Fsub.example%2F?token=a+b"
+        assertEquals("https://sub.example/?token=a+b", parseXbarImportLink(link))
     }
 
     @Test
     fun rejectsOtherSchemesHostsAndPayloads() {
-        assertNull(parseIncyImportLink("https://sub.example/x"))
-        assertNull(parseIncyImportLink("incy://add/https://sub.example/x"))
-        assertNull(parseIncyImportLink("incy://import/vless://abc"))
-        assertNull(parseIncyImportLink(""))
+        assertNull(parseXbarImportLink("https://sub.example/x"))
+        assertNull(parseXbarImportLink("xbar://add/https://sub.example/x"))
+        assertNull(parseXbarImportLink("xbar://import/vless://abc"))
+        assertNull(parseXbarImportLink("incy://import/https://sub.example/x"))
+        assertNull(parseXbarImportLink(""))
     }
 }

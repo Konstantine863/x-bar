@@ -682,7 +682,7 @@ fun ServerListScreen(
         }
     }
 
-    // Автоматический импорт подписки из incy://import/...
+    // Автоматический импорт подписки из xbar://import/...
     LaunchedEffect(pendingImportUrl, isAddingProvider) {
         val url = pendingImportUrl?.trim()
         if (!url.isNullOrEmpty() && !isAddingProvider) {

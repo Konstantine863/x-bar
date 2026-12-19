@@ -55,7 +55,7 @@ import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.ui.theme.backgroundStyleOf
 import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
-import com.xrayclient.app.util.parseIncyImportLink
+import com.xrayclient.app.util.parseXbarImportLink
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
@@ -223,14 +223,14 @@ class MainActivity : ComponentActivity() {
             AppLog.w(TAG, "[UI] ссылка отклонена: нет хоста")
             return
         }
-        if (scheme == "incy") {
-            val importUrl = parseIncyImportLink(raw)
+        if (scheme == "xbar") {
+            val importUrl = parseXbarImportLink(raw)
             if (importUrl == null) {
-                AppLog.w(TAG, "[UI] incy-ссылка отклонена: ожидается incy://import/<http(s)-url>")
+                AppLog.w(TAG, "[UI] xbar-ссылка отклонена: ожидается xbar://import/<http(s)-url>")
                 return
             }
             pendingImportUrl = importUrl
-            AppLog.i(TAG, "[UI] incy-ссылка принята, открываю импорт подписки")
+            AppLog.i(TAG, "[UI] xbar-ссылка принята, открываю импорт подписки")
             return
         }
         if (scheme in SUPPORTED_SCHEMES) {
@@ -308,7 +308,7 @@ fun XrayApp(
         }
     }
 
-    // incy://import/... всегда открывает главный экран; импорт запускает ServerListScreen.
+    // xbar://import/... всегда открывает главный экран; импорт запускает ServerListScreen.
     LaunchedEffect(pendingImportUrl) {
         if (!pendingImportUrl.isNullOrBlank()) {
             navController.navigate("servers") {
