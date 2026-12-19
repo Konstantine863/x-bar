@@ -126,10 +126,10 @@ Merged branches are kept, not deleted: they are the history of the task and the 
 
 ## Subscription links
 
-X-BAR opens `incy://import/<subscription-url>` links and immediately imports the subscription. The http(s) URL may be written as is or percent-encoded:
+X-BAR opens `xbar://import/<subscription-url>` links and immediately imports the subscription. The http(s) URL may be written as is or percent-encoded:
 
 ```
-incy://import/https://panel.example.com/sub/TOKEN
+xbar://import/https://panel.example.com/sub/TOKEN
 ```
 
 ## Screenshots
@@ -331,10 +331,10 @@ Merged branches are kept, not deleted: they are the history of the task and the 
 
 ## Ссылки на подписку
 
-X-BAR открывает ссылки `incy://import/<subscription-url>` и сразу импортирует подписку. Ссылка http(s) может быть написана как есть или в percent-encoding:
+X-BAR открывает ссылки `xbar://import/<subscription-url>` и сразу импортирует подписку. Ссылка http(s) может быть написана как есть или в percent-encoding:
 
 ```
-incy://import/https://panel.example.com/sub/TOKEN
+xbar://import/https://panel.example.com/sub/TOKEN
 ```
 
 ## Screenshots
