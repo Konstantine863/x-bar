@@ -16,6 +16,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
@@ -2307,6 +2309,7 @@ private fun ProviderGroupRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderUrlDialog(
     title: String,
@@ -2320,6 +2323,7 @@ private fun ProviderUrlDialog(
     onPickFile: (() -> Unit)? = null
 ) {
     var url by remember { mutableStateOf(initialUrl) }
+    var localError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
 
     AlertDialog(
@@ -2329,7 +2333,10 @@ private fun ProviderUrlDialog(
             Column {
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = {
+                        url = it
+                        localError = null
+                    },
                     label = { Text(stringResource(R.string.url_hint)) },
                     placeholder = { Text(stringResource(R.string.url_placeholder)) },
                     minLines = 2,
@@ -2343,9 +2350,9 @@ private fun ProviderUrlDialog(
                 // На ТВ буфера обмена нет: кнопку вставки скрываем (как QR в AddSubscriptionScreen).
                 if (qrAndFileAvailable || !LocalTvMode.current) {
                     Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (!LocalTvMode.current) {
                             OutlinedButton(
@@ -2354,46 +2361,54 @@ private fun ProviderUrlDialog(
                                         android.content.ClipboardManager::class.java
                                     )?.primaryClip
                                     val text = if (clip != null && clip.itemCount > 0) {
-                                        clip.getItemAt(0).text?.toString()
+                                        clip.getItemAt(0).text?.toString()?.trim()
                                     } else {
                                         null
                                     }
-                                    if (!text.isNullOrBlank()) {
-                                        url = text
+                                    val link = text?.takeIf {
+                                        it.startsWith("http://", ignoreCase = true) ||
+                                            it.startsWith("https://", ignoreCase = true)
+                                    }
+                                    if (link != null) {
+                                        localError = null
+                                        url = link
+                                        onConfirm(
+                                            link,
+                                            initialBackup.filter { it.isNotBlank() && it != link }.distinct()
+                                        )
+                                    } else {
+                                        localError = context.getString(R.string.error_clipboard_not_url)
                                     }
                                 },
                                 enabled = !loading,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = stringResource(R.string.paste_short),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text(text = stringResource(R.string.paste_short))
                             }
                         }
                         if (qrAndFileAvailable) {
                             OutlinedButton(
                                 onClick = onScanQr,
                                 enabled = !loading,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(stringResource(R.string.qr_short))
                             }
                             OutlinedButton(
                                 onClick = onPickFile,
                                 enabled = !loading,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(stringResource(R.string.file_short))
                             }
                         }
                     }
                 }
-                if (error != null) {
+                val displayError = localError ?: error
+                if (displayError != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = error,
+                        text = displayError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
