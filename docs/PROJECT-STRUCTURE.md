@@ -40,17 +40,15 @@ C:\X-BAR
 │     └─ androidTest/      2 инструментальных теста (SmokeTest, ExtendedUiTest)
 ├─ gradle/                 gradle-wrapper.jar + properties
 ├─ ci/                     upgrade.sh — сценарий обновления для CI-джобы #3
-├─ tools/                  80 python/powershell скриптов (см. §8)
-├─ design/                 HTML-рендеры экранов (main/qs/json/announce…) + make_ico.py
 ├─ docs/screenshots/       скриншоты
-├─ dist/                   X-BAR-1.0.5.apk (+ .idsig)
+├─ dist/                   пусто (локальные APK удалены; релизы в GitHub Releases)
 ├─ .github/workflows/ci.yml
 ├─ .dsh/skills/            9 навыков speckit (проектная копия)
 ├─ .specify/               spec-kit 1.4.5: скрипты, шаблоны, память, интеграции
-├─ build-androidtest.log, BAR-COM-1.0.0.apk, 1.jpg/2.jpg, sinonim-bw.jpg
-├─ _backup/  _icons/  _llama/  ← воркспейс-скретч
-├─ _*.py  _*.xml  _*.txt  _*.pb  _*.json   ← 41 дамп/проба/лог в корне
-└─ README.md  INSTALL.md  LICENSE  NOTICE  .gitignore  .gh_token
+├─ _icons/                 5 отслеживаемых скриптов иконок
+├─ tools/awg-bridge/       отслеживаемый мост AWG (go)
+├─ _llama/llama.tar.gz    архив исходников llama (распакованный каталог удалён)
+└─ README.md  INSTALL.md  LICENSE  NOTICE  .gitignore  icon x-bar.png
 ```
 
 ## 4. Code packages (`app/src/main/java/com/xrayclient/app/`, 41 files)
@@ -131,11 +129,10 @@ logs in `AppLog`.
 
 ## 8. Scratch and junk
 
-- `tools/` (80 files) — one-off python scripts: patching `SettingsScreen.kt` by text, rendering
-  `design/*.html` to PNG, string/dex/prefs checks, icon and tile generation. Not part of the build.
-- Root: 41 files `_*.py|xml|txt|pb|json` — UI hierarchy dumps, histories, probes; `_backup/`, `_icons/`, `_llama/`.
-- `build/`, `.gradle/`, `.idea/`, `.kotlin/` — generated; release artifacts in `dist/` and the root
-  (`BAR-COM-1.0.0.apk`) lag behind `versionName = 1.0.7`.
+- The workspace was cleaned after release: temporary screenshots, dumps, logs, one-off scripts (`tools/`
+  except tracked `tools/awg-bridge/`), `design/`, `_tmp/`, `_backup/`, `.git-sha1/` and local APK copies were
+  removed; tracked `_icons/` and `tools/awg-bridge/` remain, plus `_llama/llama.tar.gz`.
+- `build/`, `.gradle/`, `.idea/`, `.kotlin/` — generated; `dist/` is empty, release APKs live in GitHub Releases.
 
 ## 9. What to change where
 
@@ -193,17 +190,15 @@ C:\X-BAR
 │     └─ androidTest/      2 инструментальных теста (SmokeTest, ExtendedUiTest)
 ├─ gradle/                 gradle-wrapper.jar + properties
 ├─ ci/                     upgrade.sh — сценарий обновления для CI-джобы #3
-├─ tools/                  80 python/powershell скриптов (см. §8)
-├─ design/                 HTML-рендеры экранов (main/qs/json/announce…) + make_ico.py
 ├─ docs/screenshots/       скриншоты
-├─ dist/                   X-BAR-1.0.5.apk (+ .idsig)
+├─ dist/                   пусто (локальные APK удалены; релизы в GitHub Releases)
 ├─ .github/workflows/ci.yml
 ├─ .dsh/skills/            9 навыков speckit (проектная копия)
 ├─ .specify/               spec-kit 1.4.5: скрипты, шаблоны, память, интеграции
-├─ build-androidtest.log, BAR-COM-1.0.0.apk, 1.jpg/2.jpg, sinonim-bw.jpg
-├─ _backup/  _icons/  _llama/  ← воркспейс-скретч
-├─ _*.py  _*.xml  _*.txt  _*.pb  _*.json   ← 41 дамп/проба/лог в корне
-└─ README.md  INSTALL.md  LICENSE  NOTICE  .gitignore  .gh_token
+├─ _icons/                 5 отслеживаемых скриптов иконок
+├─ tools/awg-bridge/       отслеживаемый мост AWG (go)
+├─ _llama/llama.tar.gz    архив исходников llama (распакованный каталог удалён)
+└─ README.md  INSTALL.md  LICENSE  NOTICE  .gitignore  icon x-bar.png
 ```
 
 ## 4. Пакеты кода (`app/src/main/java/com/xrayclient/app/`, 41 файл)
@@ -284,11 +279,10 @@ DataStoreManager (настройки) ──────────────
 
 ## 8. Скретч и мусор
 
-- `tools/` (80 файлов) — разовые python-скрипты: патчи `SettingsScreen.kt` по тексту, рендеры
-  `design/*.html` в PNG, проверки строк/dex/prefs, генерация иконок и плиток. Не часть сборки.
-- Корень: 41 файл `_*.py|xml|txt|pb|json` — дампы UI-иерархий, истории, пробы; `_backup/`, `_icons/`, `_llama/`.
-- `build/`, `.gradle/`, `.idea/`, `.kotlin/` — генерируемое; артефакты релизов в `dist/` и корне
-  (`BAR-COM-1.0.0.apk`) отстают от `versionName = 1.0.7`.
+- Рабочая папка очищена после релиза: временные скриншоты, дампы, логи, разовые скрипты (`tools/`, кроме
+  отслеживаемого `tools/awg-bridge/`), `design/`, `_tmp/`, `_backup/`, `.git-sha1/` и локальные APK удалены;
+  отслеживаемые `_icons/` и `tools/awg-bridge/` сохранены, как и `_llama/llama.tar.gz`.
+- `build/`, `.gradle/`, `.idea/`, `.kotlin/` — генерируемое; `dist/` пуст, релизные APK лежат в GitHub Releases.
 
 ## 9. Где что менять
 

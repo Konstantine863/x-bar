@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +40,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,19 +55,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xrayclient.app.R
+import com.xrayclient.app.core.AssistantDiagnostics
 import com.xrayclient.app.core.AssistantFinding
-import com.xrayclient.app.core.LlamaRunner
+import com.xrayclient.app.core.AssistantTaskManager
 import com.xrayclient.app.core.LogPeriod
 import com.xrayclient.app.core.ModelTier
 import com.xrayclient.app.core.AiModel
 import com.xrayclient.app.core.OfflineAgent
-import com.xrayclient.app.util.AppForeground
-import com.xrayclient.app.util.AssistantNotifier
 import com.xrayclient.app.core.RulesAssistant
 import com.xrayclient.app.core.Severity
+import com.xrayclient.app.data.DataStoreManager
 import com.xrayclient.app.ui.components.GradientTitle
 import com.xrayclient.app.ui.components.XrayBackground
 import kotlinx.coroutines.CancellationException
@@ -82,6 +85,7 @@ import java.util.Locale
 fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val dataStoreManager = remember { DataStoreManager(context.applicationContext) }
 
     var findings by remember { mutableStateOf<List<AssistantFinding>?>(null) }
     var analyzing by remember { mutableStateOf(false) }
@@ -96,12 +100,24 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var downloadError by remember { mutableStateOf<String?>(null) }
 
     var question by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf<String?>(null) }
-    var asking by remember { mutableStateOf(false) }
+    // Состояние помощника живёт в AssistantTaskManager (scope приложения): ответ
+    // восстанавливается при пересоздании экрана и при возврате из фона.
+    val task by AssistantTaskManager.state.collectAsState()
+    var localAnswer by remember { mutableStateOf<String?>(null) }
+    val asking = task.status == AssistantTaskManager.Status.RUNNING
+    val answer = localAnswer ?: when (task.status) {
+        AssistantTaskManager.Status.SUCCESS -> task.answer
+        AssistantTaskManager.Status.ERROR ->
+            task.error?.let { context.getString(R.string.assistant_answer_error, it) }
+        else -> null
+    }
     /** Сколько ждём, прежде чем честно сказать «считаю в фоне». */
     var backgroundHint by remember { mutableStateOf(false) }
     var logPeriod by remember { mutableStateOf(LogPeriod.WEEK) }
     var modelTab by remember { mutableStateOf(ModelTab.RECOMMENDED) }
+    // Панель сырых строк процесса модели — только при включённом переключателе в режиме
+    // разработчика (FR-014); по умолчанию выключена, обычному пользователю не видна.
+    var showProcessLog by remember { mutableStateOf(false) }
 
     fun refreshModelState() {
         OfflineAgent.migrateLegacyModel(context)
@@ -163,49 +179,38 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
 
-    /** Общий запуск модели: диагностика собирается лениво, уже внутри корутины. */
-    fun ask(questionText: String, diagnostics: suspend () -> String) {
-        if (asking) return
-        asking = true
-        answer = null
+    // Через BACKGROUND_HINT_MS честно говорим, что модель считает в фоне.
+    LaunchedEffect(asking) {
         backgroundHint = false
-        scope.launch {
-            val hintJob = launch {
-                delay(BACKGROUND_HINT_MS)
-                if (asking) backgroundHint = true
-            }
-            var produced: String? = null
-            try {
-                LlamaRunner.ask(
-                    context = context,
-                    question = questionText,
-                    diagnostics = diagnostics(),
-                    maxDiagnosticsChars = LOG_TEXT_LIMIT
-                ).fold(
-                    onSuccess = {
-                        produced = it
-                        answer = it
-                    },
-                    onFailure = { answer = "Не удалось получить ответ: ${it.message ?: it.javaClass.simpleName}" }
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                hintJob.cancel()
-                backgroundHint = false
-                asking = false
-            }
-            produced?.let { text ->
-                if (!AppForeground.isForeground) AssistantNotifier.notifyAnswer(context, text)
-            }
+        if (asking) {
+            delay(BACKGROUND_HINT_MS)
+            backgroundHint = true
         }
+    }
+
+    /**
+     * Общий запуск локальной модели: запрос уходит через AssistantTaskManager.askAsync —
+     * вычисление диагностики и запуск выполняются в application-scoped корутине менеджера,
+     * поэтому уход с экрана или Back во время чтения логов не теряет запрос. Генерация
+     * продолжается в foreground-сервисе — переживает уход в фон и пересоздание экрана.
+     * Повторная отправка блокируется (в экране и single-flight'ом менеджера).
+     */
+    fun ask(questionText: String, maxTokens: Int = 192, diagnostics: suspend () -> String) {
+        if (asking) return
+        localAnswer = null
+        AssistantTaskManager.askAsync(
+            context = context,
+            question = questionText,
+            maxTokens = maxTokens,
+            diagnostics = diagnostics
+        )
     }
 
     fun askModel() {
         val q = question.trim()
         if (asking || q.isEmpty()) return
         if (IDENTITY_QUESTION.containsMatchIn(q)) {
-            answer = IDENTITY_ANSWER
+            localAnswer = IDENTITY_ANSWER
             return
         }
         ask(questionText = q) {
@@ -222,7 +227,7 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         if (asking) return
         question = "Объясни последнюю ошибку из лога простыми словами и что сделать?"
         ask(questionText = question) {
-            diagnosticsFor(context, findings, logPeriod, errorsOnly = false, logChars = 2500, limit = 2500)
+            diagnosticsFor(context, findings, logPeriod, errorsOnly = false, budgetChars = 2500)
         }
     }
 
@@ -231,10 +236,11 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         if (asking) return
         val text = context.getString(R.string.assistant_question_errors)
         question = text
-        ask(questionText = text) {
+        // FR-007: анализ логов не должен обрезаться лимитом 192 токена — явный бюджет генерации.
+        ask(questionText = text, maxTokens = ANALYSIS_MAX_TOKENS) {
             diagnosticsFor(
                 context, findings, logPeriod,
-                errorsOnly = true, logChars = LOG_TEXT_LIMIT, limit = LOG_TEXT_LIMIT
+                errorsOnly = true, budgetChars = ANALYSIS_DIAGNOSTICS_BUDGET
             )
         }
     }
@@ -244,10 +250,10 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         if (asking) return
         val text = context.getString(R.string.assistant_question_all_logs)
         question = text
-        ask(questionText = text) {
+        ask(questionText = text, maxTokens = ANALYSIS_MAX_TOKENS) {
             diagnosticsFor(
                 context, findings, logPeriod,
-                errorsOnly = false, logChars = LOG_TEXT_LIMIT, limit = LOG_TEXT_LIMIT
+                errorsOnly = false, budgetChars = ANALYSIS_DIAGNOSTICS_BUDGET
             )
         }
     }
@@ -255,6 +261,7 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) {
         refreshModelState()
         runCheck()
+        showProcessLog = dataStoreManager.loadDevShowModelProcess()
     }
 
     XrayBackground(modifier = modifier) {
@@ -299,11 +306,16 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     onTabChange = { tab ->
                         modelTab = tab
                         // Чтобы кнопки скачивания не относились к модели из другой вкладки.
-                        if (!downloading && !OfflineAgent.modelById(selectedModelId).inTab(tab)) {
-                            OfflineAgent.MODELS.firstOrNull { it.inTab(tab) }?.let { model ->
-                                selectedModelId = model.id
-                                OfflineAgent.select(context, model.id)
-                                refreshModelState()
+                        // DOWNLOADED: выбираем любую скачанную; если скачанных нет — оставляем
+                        // текущий выбор (безопасный fallback: запуск незагруженной модели не разрешён).
+                        if (!downloading) {
+                            val visible = modelsForTab(OfflineAgent.MODELS, tab, downloadedIds)
+                            if (visible.none { it.id == selectedModelId }) {
+                                visible.firstOrNull()?.let { model ->
+                                    selectedModelId = model.id
+                                    OfflineAgent.select(context, model.id)
+                                    refreshModelState()
+                                }
                             }
                         }
                     },
@@ -340,6 +352,12 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     onSendAllErrors = ::askAboutAllErrors,
                     onSendAllLogs = ::askAboutAllLogs
                 )
+
+                // Панель процесса: только разработчику с включённым переключателем и только
+                // когда есть строки процесса — пустой блок экран не занимает (FR-016).
+                if (showProcessLog && task.processLog.isNotEmpty()) {
+                    ProcessLogCard(lines = task.processLog)
+                }
             }
         }
     }
@@ -367,16 +385,12 @@ private suspend fun diagnosticsFor(
     findings: List<AssistantFinding>?,
     period: LogPeriod,
     errorsOnly: Boolean,
-    logChars: Int = 900,
-    limit: Int = 1200
+    budgetChars: Int = ASK_DIAGNOSTICS_BUDGET
 ): String {
-    val parts = mutableListOf<String>()
-    findings?.takeIf { it.isNotEmpty() }?.forEach { finding ->
-        parts += "[${finding.severity}] ${finding.title}: ${finding.detail}. ${finding.hint}"
-    }
-    val log = RulesAssistant.logTextFor(context, period, errorsOnly, logChars)
-    if (log.isNotBlank()) parts += "Лог:\n" + log
-    return parts.joinToString("\n").take(limit)
+    // Лог уже берётся с конца лога (takeLast в RulesAssistant.logTextFor);
+    // AssistantDiagnostics сохраняет находки и добавляет явный маркер усечения.
+    val log = RulesAssistant.logTextFor(context, period, errorsOnly, budgetChars)
+    return AssistantDiagnostics.build(findings, log, budgetChars)
 }
 
 @Composable
@@ -510,7 +524,16 @@ private fun OfflineAgentCard(
             }
         }
 
-        models.filter { it.inTab(tab) }.forEach { model ->
+        val visibleModels = modelsForTab(models, tab, downloadedIds)
+        if (visibleModels.isEmpty() && tab == ModelTab.DOWNLOADED) {
+            Text(
+                text = stringResource(R.string.model_tab_downloaded_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        visibleModels.forEach { model ->
             val downloaded = model.id in downloadedIds
             val isSelected = model.id == selectedId
             Row(
@@ -723,6 +746,38 @@ private fun ModelChatCard(
     }
 }
 
+/**
+ * Сырые строки процесса llama.cpp — диагностическая панель режима разработчика (FR-016).
+ * Ограниченный буфер последних строк, прокручивается с автоскроллом к хвосту; итоговый
+ * ответ модели не обрезаем и не меняем.
+ */
+@Composable
+private fun ProcessLogCard(lines: List<String>) {
+    val scrollState = rememberScrollState()
+    // Появились новые строки — прокручиваем панель к последним (scrollTo ограничивает максимумом).
+    LaunchedEffect(lines) { scrollState.scrollTo(Int.MAX_VALUE) }
+    AssistantCard {
+        Text(
+            text = stringResource(R.string.assistant_process_title),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 240.dp)
+                .verticalScroll(scrollState)
+        ) {
+            Text(
+                text = lines.joinToString("\n"),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
 @Composable
 private fun AssistantCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
@@ -758,27 +813,48 @@ private fun downloadProgressText(downloaded: Long, total: Long): String {
 private fun formatMb(bytes: Long): String =
     String.format(Locale.getDefault(), "%.1f МБ", bytes.toDouble() / (1024.0 * 1024.0))
 
-/** Вкладки моделей: рекомендованные — курируемая подборка из лёгких и тяжёлых. */
-private enum class ModelTab { RECOMMENDED, LIGHT, HEAVY }
+/** Вкладки моделей: рекомендованные — курируемая подборка из лёгких и тяжёлых;
+ *  «Загруженные модели» — все уже скачанные файлы независимо от категории. */
+internal enum class ModelTab { RECOMMENDED, LIGHT, HEAVY, DOWNLOADED }
 
 private fun AiModel.inTab(tab: ModelTab): Boolean = when (tab) {
     ModelTab.RECOMMENDED -> recommended
     ModelTab.LIGHT -> tier == ModelTier.LIGHT
     ModelTab.HEAVY -> tier == ModelTier.HEAVY
+    // DOWNLOADED не категория: отбирается по скачанным id в modelsForTab.
+    ModelTab.DOWNLOADED -> false
 }
+
+/**
+ * Чистая фильтрация вкладки (JVM-тест): для DOWNLOADED — только модели с id из
+ * [downloadedIds]; остальные вкладки сохраняют прежний состав через [inTab].
+ */
+internal fun modelsForTab(
+    models: List<AiModel>,
+    tab: ModelTab,
+    downloadedIds: Set<String>
+): List<AiModel> =
+    if (tab == ModelTab.DOWNLOADED) models.filter { it.id in downloadedIds }
+    else models.filter { it.inTab(tab) }
 
 private fun modelTabLabel(tab: ModelTab): Int = when (tab) {
     ModelTab.RECOMMENDED -> R.string.model_tab_recommended
     ModelTab.LIGHT -> R.string.model_tab_light
     ModelTab.HEAVY -> R.string.model_tab_heavy
+    ModelTab.DOWNLOADED -> R.string.model_tab_downloaded
 }
 
 /** Через сколько честно сказать, что модель считает в фоне. */
 private const val BACKGROUND_HINT_MS = 3_000L
 
-/** Сколько символов лога отдаём модели: промпт всё равно обрежется в LlamaRunner. */
-private const val LOG_TEXT_LIMIT = 4_000
+/** Бюджет диагностики для обычного вопроса (симв.): находки + свежий хвост лога. */
+private const val ASK_DIAGNOSTICS_BUDGET = 1_200
 
+/** Бюджет диагностики «все ошибки»/«все логи»: промпт + ответ помещаются в контекст модели. */
+private const val ANALYSIS_DIAGNOSTICS_BUDGET = 6_000
+
+/** Лимит генерации для анализа логов: дефолтные 192 токена не обрезают ответ (FR-007). */
+private const val ANALYSIS_MAX_TOKENS = 768
 
 
 

@@ -47,9 +47,7 @@ object UpdateManager {
     // с тегом релиза не расходилось с тем, что показано в «О приложении».
     private val APP_VERSION: String = BuildConfig.VERSION_NAME
     private val APP_VERSION_CODE: Int = BuildConfig.VERSION_CODE
-    private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private const val PREFS = "update_prefs"
-    private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_AUTO_CHECK = "auto_check"
     private const val KEY_PREFETCH = "prefetch"
     private const val CHANNEL_ID = "updates_channel"
@@ -110,7 +108,11 @@ object UpdateManager {
         prefs(context).edit().putBoolean(KEY_PREFETCH, enabled).apply()
     }
 
-    /** Запускается при старте приложения: не чаще раза в 6 часов, если автообновление включено. */
+    /**
+     * Запускается при холодном старте приложения (один раз на сессию — см. MainActivity):
+     * если автообновление включено, проверка идёт сразу, без интервального пропуска (FR-021).
+     * Повторные вызовы внутри сессии гасит флаг busy в check().
+     */
     fun checkOnStart(context: Context) {
         val dir = File(context.cacheDir, UPDATE_DIR)
         cleanup(context, File(dir, APK_NAME).takeIf { it.exists() })
@@ -123,13 +125,6 @@ object UpdateManager {
             cancelNotification(context)
             return
         }
-        val p = prefs(context)
-        val last = p.getLong(KEY_LAST_CHECK, 0L)
-        if (System.currentTimeMillis() - last < CHECK_INTERVAL_MS) {
-            AppLog.d(TAG, "обновления: недавно проверяли, пропускаем")
-            return
-        }
-        p.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
         check(context)
     }
 

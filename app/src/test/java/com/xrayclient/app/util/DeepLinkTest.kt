@@ -29,7 +29,7 @@ class DeepLinkTest {
         assertNull(parseXbarImportLink("https://sub.example/x"))
         assertNull(parseXbarImportLink("xbar://add/https://sub.example/x"))
         assertNull(parseXbarImportLink("xbar://import/vless://abc"))
-        assertNull(parseXbarImportLink("incy://import/https://sub.example/x"))
+        assertNull(parseXbarImportLink("other://import/https://sub.example/x"))
         assertNull(parseXbarImportLink(""))
     }
 }

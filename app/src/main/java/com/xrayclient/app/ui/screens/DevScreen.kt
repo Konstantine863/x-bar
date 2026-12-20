@@ -72,6 +72,7 @@ fun DevScreen(navController: NavHostController) {
     var forceBanner by remember { mutableStateOf(false) }
     var forceUpdateButton by remember { mutableStateOf(false) }
     var menuEnabled by remember { mutableStateOf(true) }
+    var showModelProcess by remember { mutableStateOf(false) }
     var speedRunning by remember { mutableStateOf(false) }
     var speedResult by remember { mutableStateOf<String?>(null) }
 
@@ -85,6 +86,7 @@ fun DevScreen(navController: NavHostController) {
         forceBanner = dataStoreManager.loadDevForceBanner()
         forceUpdateButton = dataStoreManager.loadDevForceUpdateButton()
         menuEnabled = dataStoreManager.loadDevMenuEnabled()
+        showModelProcess = dataStoreManager.loadDevShowModelProcess()
     }
 
     fun runDnsCheck() {
@@ -232,6 +234,7 @@ fun DevScreen(navController: NavHostController) {
         forceRuleList = false
         forceBanner = false
         forceUpdateButton = false
+        showModelProcess = false
         scope.launch {
             dataStoreManager.saveDevShowAllFeatures(false)
             dataStoreManager.saveDevShowRawParams(false)
@@ -241,6 +244,7 @@ fun DevScreen(navController: NavHostController) {
             dataStoreManager.saveDevForceRuleList(false)
             dataStoreManager.saveDevForceBanner(false)
             dataStoreManager.saveDevForceUpdateButton(false)
+            dataStoreManager.saveDevShowModelProcess(false)
             AppLog.i(TAG, "все переопределения сброшены" + if (silent) " (вместе с меню разработчика)" else "")
             if (!silent) {
                 Toast.makeText(context, "Переопределения сброшены", Toast.LENGTH_SHORT).show()
@@ -372,6 +376,23 @@ fun DevScreen(navController: NavHostController) {
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        DevSwitchRow(
+                            title = stringResource(R.string.dev_show_model_process_title),
+                            checked = showModelProcess,
+                            onCheckedChange = { checked ->
+                                showModelProcess = checked
+                                scope.launch {
+                                    dataStoreManager.saveDevShowModelProcess(checked)
+                                    AppLog.i(TAG, "панель процесса модели: $checked")
+                                }
+                            }
+                        )
+                        Text(
+                            text = stringResource(R.string.dev_show_model_process_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Divider()
                         DevInfoRow("Состояние", state.name)
                         DevInfoRow("Сервер", serverId ?: "—")
                         DevInfoRow("Загружено", formatBytes(upload))

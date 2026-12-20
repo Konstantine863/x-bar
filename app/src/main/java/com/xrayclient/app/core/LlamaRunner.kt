@@ -22,8 +22,12 @@ object LlamaRunner {
     private const val IM_START = "<|im_start|>"
     private const val IM_END = "<|im_end|>"
 
-    /** Сколько символов диагностики передавать модели (контекст 2048 токенов). */
-    private const val MAX_DIAGNOSTICS_CHARS = 1200
+    /** Грубая оценка: ~2 символа русского текста на токен (с запасом). */
+    internal const val CHARS_PER_TOKEN = 2
+
+    /** Запас под шаблон ChatML и сэмплер, в токенах. */
+    internal const val TOKEN_MARGIN = 64
+
     private const val DEFAULT_SYSTEM =
         "Ты — локальный ИИ-помощник приложения BAR-COM (VPN-клиент для Android). " +
             "Работаешь офлайн на телефоне пользователя: модель Qwen2.5 (GGUF) через llama.cpp, без доступа к интернету " +
@@ -61,10 +65,12 @@ object LlamaRunner {
         diagnostics: String = "",
         system: String = DEFAULT_SYSTEM,
         maxTokens: Int = 192,
+        /** Контекст модели в токенах; при нехватке под prompt + ответ увеличивается. */
+        contextSize: Int = 4096,
         threads: Int = 4,
-        /** Сколько символов диагностики отдать модели: для «всех логов» нужно больше 1200. */
-        maxDiagnosticsChars: Int = MAX_DIAGNOSTICS_CHARS,
-        onChunk: (String) -> Unit = {}
+        onChunk: (String) -> Unit = {},
+        /** Сырые строки stdout/stderr процесса llama.cpp до фильтрации служебных (FR-015). */
+        onProcessLine: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val binary = binary(context)
         if (!binary.exists()) {
@@ -75,17 +81,20 @@ object LlamaRunner {
             return@withContext Result.failure(IllegalStateException("модель не скачана"))
         }
 
-        val prompt = chatPrompt(system, composeUserMessage(question, diagnostics, maxDiagnosticsChars))
-        val command = listOf(
-            binary.absolutePath,
-            "-m", model.absolutePath,
-            "-p", prompt,
-            "-n", maxTokens.toString(),
-            "-t", threads.toString(),
-            "-c", "4096",
-            "-no-cnv",
-            "--no-warmup",
-            "--no-display-prompt"
+        val prompt = chatPrompt(system, composeUserMessage(question, diagnostics))
+        // Бюджет потоков оставляет запас CPU для VPN-пути: connect/switch/ping не должны
+        // ждать генерацию и не должны голодать из-за модели (FR-017).
+        val effectiveThreads = resolveInferenceThreads(
+            availableCores = Runtime.getRuntime().availableProcessors(),
+            requestedThreads = threads
+        )
+        val command = buildCommand(
+            binaryPath = binary.absolutePath,
+            modelPath = model.absolutePath,
+            prompt = prompt,
+            maxTokens = maxTokens,
+            contextSize = contextSize,
+            threads = effectiveThreads
         )
         AppLog.i(TAG, "запуск: ${command.joinToString(" ").take(300)}")
 
@@ -102,6 +111,7 @@ object LlamaRunner {
             AppLog.e(TAG, "не удалось запустить бинарь", t)
             return@withContext Result.failure(t)
         }
+        runningProcess = process
 
         val output = StringBuilder()
         try {
@@ -110,6 +120,9 @@ object LlamaRunner {
                 while (true) {
                     ensureActive()
                     val line = reader.readLine() ?: break
+                    // Сырые строки уходят наблюдателю процесса ДО фильтрации служебных;
+                    // ошибка наблюдателя не должна ломать генерацию (FR-015).
+                    runCatching { onProcessLine(line) }
                     // llama.cpp печатает служебные строки: "0.00.002.949 I llama_completion: ...",
                     // "load_tensors:", "llama_perf_*", "print_info:", "common_init_from_params".
                     if (SERVICE_LINE.containsMatchIn(line)) continue
@@ -120,6 +133,7 @@ object LlamaRunner {
             process.waitFor()
         } finally {
             runCatching { process.destroy() }
+            runningProcess = null
         }
 
         val text = clean(output.toString())
@@ -131,16 +145,54 @@ object LlamaRunner {
         }
     }
 
+    /**
+     * Чистая сборка команды запуска llama-completion — тестируется на JVM.
+     * Контекст гарантированно вмещает prompt + лимит ответа: если -c мало,
+     * он увеличивается, а prompt/ответ не обрезаются молча.
+     */
+    internal fun buildCommand(
+        binaryPath: String,
+        modelPath: String,
+        prompt: String,
+        maxTokens: Int,
+        contextSize: Int,
+        threads: Int
+    ): List<String> {
+        val needed = prompt.length / CHARS_PER_TOKEN + maxTokens + TOKEN_MARGIN
+        val context = maxOf(contextSize, needed)
+        return listOf(
+            binaryPath,
+            "-m", modelPath,
+            "-p", prompt,
+            "-n", maxTokens.toString(),
+            "-t", threads.toString(),
+            "-c", context.toString(),
+            "-no-cnv",
+            "--no-warmup",
+            "--no-display-prompt"
+        )
+    }
+
     /** Chat-шаблон Qwen2.5 (ChatML): модель не видит служебных токенов в ответе. */
-    /** Вопрос пользователя + сжатая диагностика (находки правил и хвост лога). */
-    private fun composeUserMessage(question: String, diagnostics: String, limit: Int): String {
+    /**
+     * Бюджет потоков для локальной генерации: не более половины доступных ядер,
+     * минимум 1 поток и не больше запрошенного — CPU остаётся на VPN-путь (FR-017).
+     * Чистая функция, покрыта unit-тестом LlamaRunnerThreadsTest.
+     */
+    internal fun resolveInferenceThreads(availableCores: Int, requestedThreads: Int): Int =
+        maxOf(1, minOf(requestedThreads, maxOf(1, availableCores / 2)))
+
+    /**
+     * Вопрос пользователя + диагностика (находки правил и хвост лога).
+     * Бюджет диагностики уже применён в AssistantDiagnostics — здесь не обрезаем.
+     */
+    private fun composeUserMessage(question: String, diagnostics: String): String {
         val ctx = diagnostics.trim()
         if (ctx.isEmpty()) return question.trim()
-        val trimmed = if (ctx.length <= limit) ctx else ctx.takeLast(limit)
         return buildString {
             append(question.trim()).append("\n\n")
             append("Данные диагностики приложения (могут помочь ответить):\n")
-            append(trimmed)
+            append(ctx)
         }
     }
 
@@ -174,6 +226,14 @@ object LlamaRunner {
             .replace(Regex("^\\s*(Assistant|Assistant:|Ассистент:)\\s*"), "")
             .trim(' ', ':', '\n', '>')
     }
+
+    /** Текущий выполняющийся процесс llama-completion: для очистки при уничтожении сервиса. */
+    @Volatile
+    private var runningProcess: Process? = null
+
+    /** Уничтожает выполняющийся процесс llama-completion, если он ещё жив. */
+    fun destroyRunningProcess() {
+        runningProcess?.let { runCatching { it.destroy() } }
+        runningProcess = null
+    }
 }
-
-

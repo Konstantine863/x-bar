@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -40,8 +41,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,6 +86,9 @@ private const val TAG = "Settings"
 private val LOG_RETENTION_OPTIONS = listOf(1, 3, 7, 14, 30)
 private const val DEV_CODE = "68680648"
 private const val DEV_TAPS_REQUIRED = 10
+
+/** Хвост лога для TV-шеринга: EXTRA_TEXT уходит через binder (~1 МБ лимит транзакции). */
+private const val TV_LOG_SHARE_MAX_CHARS = 128 * 1024
 
 private enum class TunnelScreen { INBOUNDS, VPN, MUX, PER_APP, ROUTING, PING, BACKGROUND }
 
@@ -211,6 +222,8 @@ private fun SettingsContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dataStoreManager = remember { DataStoreManager(context.applicationContext) }
+    // На ТВ прячем настройки, не применимые к телевизору: уведомления, бэкап, отправка логов, внешние ссылки.
+    val isTv = LocalTvMode.current
 
     var autoStart by remember { mutableStateOf(false) }
     var watchdogEnabled by remember { mutableStateOf(false) }
@@ -253,6 +266,7 @@ private fun SettingsContent(
     var devMode by remember { mutableStateOf(false) }
     var devMenuEnabled by remember { mutableStateOf(true) }
     var showDevDialog by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
     var devCode by remember { mutableStateOf("") }
     var aboutClicks by remember { mutableIntStateOf(0) }
     var hwid by remember { mutableStateOf<String?>(null) }
@@ -393,16 +407,27 @@ private fun SettingsContent(
                 ).show()
                 return
             }
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                logFile
-            )
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.logs_share_subject))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // На ТВ FileProvider-ссылка (EXTRA_STREAM) не работает — нет приёмников потока.
+            // Отправляем текст лога через тот же ACTION_SEND-chooser; хвост ограничен,
+            // чтобы не упереться в лимит TransactionTooLargeException.
+            val sendIntent = if (isTv) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, logFile.readText().takeLast(TV_LOG_SHARE_MAX_CHARS))
+                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.logs_share_subject))
+                }
+            } else {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    logFile
+                )
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.logs_share_subject))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             }
             context.startActivity(
                 Intent.createChooser(sendIntent, context.getString(R.string.logs_share))
@@ -600,6 +625,8 @@ private fun SettingsContent(
 
             // hide-settings из подписки относится только к JSON-конфигу подключения (кнопка «›»),
             // разделы настроек приложения остаются доступны.
+            // На ТВ нет шторки уведомлений — строки уведомлений не применимы.
+            if (!isTv) {
             SettingsSectionTitle(stringResource(R.string.section_notification))
             SettingsCard {
                 SettingsSwitchRow(
@@ -652,6 +679,7 @@ private fun SettingsContent(
                     }
                 )
             }
+            }
 
             SettingsSectionTitle(stringResource(R.string.section_behavior))
             SettingsCard {
@@ -674,6 +702,8 @@ private fun SettingsContent(
                         scope.launch { dataStoreManager.saveWatchdogEnabled(checked) }
                     }
                 )
+                // На ТВ нет кнопки «подключиться» на главном экране — настройка не применима.
+                if (!isTv) {
                 Divider()
                 SettingsSwitchRow(
                     title = stringResource(R.string.hide_connect_title),
@@ -684,8 +714,11 @@ private fun SettingsContent(
                         scope.launch { dataStoreManager.saveHideConnectButton(checked) }
                     }
                 )
+                }
             }
 
+            // На ТВ системный выбор файла для экспорта/импорта ненадёжен — раздел не применим.
+            if (!isTv) {
             SettingsSectionTitle(stringResource(R.string.section_backup))
             SettingsCard {
                 Column(
@@ -708,6 +741,7 @@ private fun SettingsContent(
                         Text(stringResource(R.string.backup_import))
                     }
                 }
+            }
             }
 
             SettingsSectionTitle(stringResource(R.string.tv_mode_section))
@@ -1309,6 +1343,8 @@ private fun SettingsContent(
                     }
                 }
                 Divider()
+                // Ссылки открываются браузером (ACTION_VIEW); на ТВ его может не быть.
+                if (!isTv) {
                 AboutLinkRow(
                     title = stringResource(R.string.about_github),
                     url = "https://github.com/Konstantine863/x-bar"
@@ -1317,6 +1353,12 @@ private fun SettingsContent(
                 AboutLinkRow(
                     title = stringResource(R.string.about_releases),
                     url = "https://github.com/Konstantine863/x-bar/releases/latest"
+                )
+                }
+                Divider()
+                SettingsNavigateRow(
+                    title = stringResource(R.string.about_licenses),
+                    onClick = { showLicensesDialog = true }
                 )
                 if (devMode && devMenuEnabled) {
                     Divider()
@@ -1523,6 +1565,7 @@ private fun SettingsContent(
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // На ТВ лог отправляется текстом (EXTRA_TEXT) через тот же ACTION_SEND-chooser.
                     Button(
                         onClick = { shareLog() },
                         modifier = Modifier.weight(1f)
@@ -1644,6 +1687,10 @@ private fun SettingsContent(
             }
         )
     }
+
+    if (showLicensesDialog) {
+        LicensesDialog(onDismiss = { showLicensesDialog = false })
+    }
 }
 
 /** Заголовок категории параметров подписки. */
@@ -1720,6 +1767,77 @@ private fun SettingsNavigateRow(
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+/**
+ * Прокручиваемый диалог сторонних лицензий (assets/third_party_notices.txt).
+ * На ТВ текст прокручивается с пульта: DirectionUp/Down листают, PageUp/PageDown —
+ * в начало/конец; закрывается кнопкой «Закрыть» или клавишей Back.
+ */
+@Composable
+private fun LicensesDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val noticesText = remember {
+        runCatching {
+            context.assets.open("third_party_notices.txt").bufferedReader().use { it.readText() }
+        }.getOrNull()
+    }
+    val scrollState = rememberScrollState()
+    val scrollFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.about_licenses_title)) },
+        text = {
+            if (noticesText == null) {
+                Text(stringResource(R.string.about_licenses_error))
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(scrollState)
+                        .focusRequester(scrollFocus)
+                        .focusable()
+                        .onPreviewKeyEvent { event ->
+                            val delta = when (event.key) {
+                                Key.DirectionUp -> -64
+                                Key.DirectionDown -> 64
+                                Key.PageUp -> -scrollState.maxValue
+                                Key.PageDown -> scrollState.maxValue
+                                else -> null
+                            }
+                            if (event.type == KeyEventType.KeyDown && delta != null) {
+                                scope.launch {
+                                    scrollState.scrollTo(
+                                        (scrollState.value + delta).coerceIn(0, scrollState.maxValue)
+                                    )
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                ) {
+                    Text(
+                        text = noticesText,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    )
+    LaunchedEffect(Unit) {
+        repeat(10) {
+            if (runCatching { scrollFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+            delay(50)
+        }
     }
 }
 

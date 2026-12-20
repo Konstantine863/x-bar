@@ -89,6 +89,16 @@
                 android:value="vpn" />
         </service>
 
+        <!-- Генерация локальной модели в фоне: foreground-сервис с уведомлением прогресса. -->
+        <service
+            android:name=".service.AssistantInferenceService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local_assistant_inference" />
+        </service>
+
         <receiver
             android:name=".receiver.BootReceiver"
             android:exported="false">

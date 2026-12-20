@@ -2320,6 +2320,7 @@ private fun ProviderUrlDialog(
     onPickFile: (() -> Unit)? = null
 ) {
     var url by remember { mutableStateOf(initialUrl) }
+    val context = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2338,25 +2339,54 @@ private fun ProviderUrlDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                if (onScanQr != null && onPickFile != null) {
+                val qrAndFileAvailable = onScanQr != null && onPickFile != null
+                // На ТВ буфера обмена нет: кнопку вставки скрываем (как QR в AddSubscriptionScreen).
+                if (qrAndFileAvailable || !LocalTvMode.current) {
                     Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = onScanQr,
-                            enabled = !loading,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.qr_short))
+                        if (!LocalTvMode.current) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clip = context.getSystemService(
+                                        android.content.ClipboardManager::class.java
+                                    )?.primaryClip
+                                    val text = if (clip != null && clip.itemCount > 0) {
+                                        clip.getItemAt(0).text?.toString()
+                                    } else {
+                                        null
+                                    }
+                                    if (!text.isNullOrBlank()) {
+                                        url = text
+                                    }
+                                },
+                                enabled = !loading,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.paste_short),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        OutlinedButton(
-                            onClick = onPickFile,
-                            enabled = !loading,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.file_short))
+                        if (qrAndFileAvailable) {
+                            OutlinedButton(
+                                onClick = onScanQr,
+                                enabled = !loading,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.qr_short))
+                            }
+                            OutlinedButton(
+                                onClick = onPickFile,
+                                enabled = !loading,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.file_short))
+                            }
                         }
                     }
                 }
