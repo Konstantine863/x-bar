@@ -25,11 +25,22 @@ class DeepLinkTest {
     }
 
     @Test
+    fun parsesQueryUrlFormRawAndEncoded() {
+        val sub = "https://sub.example/path?token=a%2Bb&x=1"
+        assertEquals(sub, parseXbarImportLink("xbar://import?url=$sub"))
+        val encoded = java.net.URLEncoder.encode(sub, Charsets.UTF_8.name())
+        assertEquals(sub, parseXbarImportLink("xbar://import?url=$encoded"))
+        assertEquals(sub, parseXbarImportLink("xbar://import/?url=$encoded"))
+    }
+
+    @Test
     fun rejectsOtherSchemesHostsAndPayloads() {
         assertNull(parseXbarImportLink("https://sub.example/x"))
         assertNull(parseXbarImportLink("xbar://add/https://sub.example/x"))
         assertNull(parseXbarImportLink("xbar://import/vless://abc"))
         assertNull(parseXbarImportLink("other://import/https://sub.example/x"))
+        assertNull(parseXbarImportLink("xbar://import?url="))
+        assertNull(parseXbarImportLink("xbar://import?link=https://sub.example/x"))
         assertNull(parseXbarImportLink(""))
     }
 }
