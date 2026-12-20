@@ -284,6 +284,7 @@ fun AddSubscriptionScreen(
                         }
                     },
                     enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -293,7 +294,8 @@ fun AddSubscriptionScreen(
                 if (!LocalTvMode.current) {
                     OutlinedButton(
                         onClick = { navController.navigate("qr-scanner") },
-                        enabled = !isLoading
+                        enabled = !isLoading,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.QrCode2, contentDescription = null)
                         Spacer(Modifier.width(6.dp))

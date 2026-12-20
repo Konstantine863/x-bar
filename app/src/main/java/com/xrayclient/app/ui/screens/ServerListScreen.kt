@@ -2381,6 +2381,7 @@ private fun ProviderUrlDialog(
                                     }
                                 },
                                 enabled = !loading,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(text = stringResource(R.string.paste_short))
                             }
@@ -2388,13 +2389,15 @@ private fun ProviderUrlDialog(
                         if (qrAndFileAvailable) {
                             OutlinedButton(
                                 onClick = onScanQr,
-                                enabled = !loading
+                                enabled = !loading,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(stringResource(R.string.qr_short))
                             }
                             OutlinedButton(
                                 onClick = onPickFile,
-                                enabled = !loading
+                                enabled = !loading,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(stringResource(R.string.file_short))
                             }
