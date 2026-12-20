@@ -1147,8 +1147,6 @@ class ProxyService : VpnService() {
         )
         // Строки «скорость / трафик / подключение / время» — каждая с новой строки.
         val lines = text.split('\n').filter { it.isNotBlank() }
-        // В свёрнутом виде — компактная строка: группа + скорость/трафик (без переносов).
-        val collapsed = collapsedNotificationText(text)
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(
                 when (RuntimeStatus.state.value) {
@@ -1162,8 +1160,6 @@ class ProxyService : VpnService() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-        // Пустой текст не подставляем: в шапке уведомления уже есть название приложения.
-        if (collapsed.isNotBlank()) builder.setContentText(collapsed)
         if (lines.isNotEmpty()) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
         }
@@ -1214,20 +1210,6 @@ class ProxyService : VpnService() {
         // Пусто — значит пользователь отключил все строки: текст не подставляем,
         // иначе в уведомлении дублируется название приложения из шапки.
         return parts.joinToString("\n")
-    }
-
-    /** Однострочный текст для свёрнутого уведомления: группа + скорость или трафик. */
-    private fun collapsedNotificationText(text: String): String {
-        val fallback = text.split('\n').firstOrNull { it.isNotBlank() } ?: ""
-        val cfg = notifLines ?: return fallback
-        val group = connectionLabel()
-        return when {
-            cfg.speed && connectedAtMs > 0L ->
-                "$group · ↑${formatTraffic(speedUpBps.toLong())}/с ↓${formatTraffic(speedDownBps.toLong())}/с"
-            cfg.speed -> "Подключение: $group"
-            cfg.traffic -> "Подключение: $group · ${trafficText()}"
-            else -> fallback
-        }
     }
 
     /** Внешний IP берём через туннель: сразу после подключения и дальше раз в 5 минут. */
@@ -1411,7 +1393,6 @@ class ProxyService : VpnService() {
         )
     }
 }
-
 
 
 
