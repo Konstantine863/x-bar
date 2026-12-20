@@ -106,6 +106,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         private val DEV_FORCE_RULE_LIST_KEY = booleanPreferencesKey("dev_force_rule_list")
         private val DEV_FORCE_BANNER_KEY = booleanPreferencesKey("dev_force_banner")
         private val DEV_FORCE_UPDATE_BUTTON_KEY = booleanPreferencesKey("dev_force_update_button")
+        private val DEV_SHOW_MODEL_PROCESS_KEY = booleanPreferencesKey("dev_show_model_process")
         private const val DEFAULT_THEME = "Фиолетовый"
         const val DEFAULT_BACKGROUND_MODE = "default"
         const val DEFAULT_BACKGROUND_URI = ""
@@ -468,6 +469,12 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         saveBoolPref(DEV_FORCE_UPDATE_BUTTON_KEY, enabled)
 
     suspend fun loadDevForceUpdateButton(): Boolean = boolPref(DEV_FORCE_UPDATE_BUTTON_KEY, false)
+
+    /** Режим разработчика: показывать в помощнике панель процесса обработки запроса моделью. */
+    suspend fun saveDevShowModelProcess(enabled: Boolean) =
+        saveBoolPref(DEV_SHOW_MODEL_PROCESS_KEY, enabled)
+
+    suspend fun loadDevShowModelProcess(): Boolean = boolPref(DEV_SHOW_MODEL_PROCESS_KEY, false)
 
     /** Сворачивание провайдеров, выбранное пользователем; null — не выбирал (действует подписка). */
     suspend fun loadCollapseOrNull(): Boolean? =

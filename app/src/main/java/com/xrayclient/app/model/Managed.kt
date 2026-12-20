@@ -52,7 +52,7 @@ object Managed {
     const val PER_APP_LIST = "per-app-proxy-list"
     const val PER_APP_BYPASS = "per-app-proxy-list-invert"
 
-    // Ключи, которые шлют панели (Remnawave/INCY) сверх app-management.
+    // Ключи, которые шлют панели сверх app-management.
     const val HIDE_URL = "hide-url"
     const val ROUTING = "routing"
     const val REFILL_DATE = "subscription-refill-date"

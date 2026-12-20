@@ -35,6 +35,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.xrayclient.app.data.DataStoreManager
+import com.xrayclient.app.core.AssistantTaskManager
 import com.xrayclient.app.ui.components.XrayBackground
 import com.xrayclient.app.ui.screens.AddSubscriptionScreen
 import com.xrayclient.app.ui.screens.AssistantScreen
@@ -55,6 +56,7 @@ import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.ui.theme.backgroundStyleOf
 import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
+import com.xrayclient.app.util.AssistantNotifier
 import com.xrayclient.app.util.parseXbarImportLink
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -63,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingUrl by mutableStateOf<String?>(null)
     private var pendingImportUrl by mutableStateOf<String?>(null)
+    private var pendingOpenAssistant by mutableStateOf(false)
     private val dataStoreManager by lazy { DataStoreManager(applicationContext) }
 
     private data class InitialAppearance(
@@ -110,9 +113,11 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState == null) {
             handleIntent(intent)
+            // FR-021/FR-022: автопроверка обновлений — один раз на холодный старт, а не на
+            // каждой пересозданной активности (поворот экрана, возврат из фона).
+            UpdateManager.checkOnStart(this)
         }
         requestNotificationPermissionIfNeeded()
-        UpdateManager.checkOnStart(this)
         // На ТВ частота панели и QS-плитка не нужны: пульт, а не телефонные фишки.
         val tvDevice = TvMode.isTvDevice(this)
         if (!tvDevice) requestMaxRefreshRate()
@@ -161,6 +166,7 @@ class MainActivity : ComponentActivity() {
                     XrayApp(
                         pendingUrl = pendingUrl,
                         pendingImportUrl = pendingImportUrl,
+                        pendingOpenAssistant = pendingOpenAssistant,
                         darkMode = darkMode,
                         themeName = themeName,
                         onDarkModeChange = { enabled ->
@@ -189,7 +195,8 @@ class MainActivity : ComponentActivity() {
                             lifecycleScope.launch { dataStoreManager.saveMenuTextColor(argb ?: -1) }
                         },
                         onPendingUrlConsumed = { pendingUrl = null },
-                        onPendingImportConsumed = { pendingImportUrl = null }
+                        onPendingImportConsumed = { pendingImportUrl = null },
+                        onPendingAssistantConsumed = { pendingOpenAssistant = false }
                     )
                 }
             }
@@ -204,6 +211,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        // Тап по уведомлению «ответ готов»: открыть помощника с последним результатом.
+        if (intent?.getBooleanExtra(AssistantNotifier.EXTRA_OPEN_ASSISTANT, false) == true) {
+            intent.removeExtra(AssistantNotifier.EXTRA_OPEN_ASSISTANT)
+            intent.removeExtra(AssistantNotifier.EXTRA_ASSISTANT_REQUEST_ID)
+            AssistantNotifier.cancelAnswer(this)
+            // Холодный старт после убийства процесса: восстановим результат из файла.
+            AssistantTaskManager.restoreLastResult(this)
+            pendingOpenAssistant = true
+            AppLog.i(TAG, "[UI] уведомление: открываю помощника")
+            return
+        }
         val installPath = intent?.getStringExtra(UpdateManager.EXTRA_INSTALL_PATH)
         if (!installPath.isNullOrBlank()) {
             AppLog.i(TAG, "[UI] handleIntent: установка обновления из уведомления")
@@ -282,6 +300,7 @@ class MainActivity : ComponentActivity() {
 fun XrayApp(
     pendingUrl: String?,
     pendingImportUrl: String?,
+    pendingOpenAssistant: Boolean,
     darkMode: Boolean,
     themeName: String,
     onDarkModeChange: (Boolean) -> Unit,
@@ -295,9 +314,20 @@ fun XrayApp(
     menuTextColor: Int?,
     onMenuTextColorChange: (Int?) -> Unit,
     onPendingUrlConsumed: () -> Unit,
-    onPendingImportConsumed: () -> Unit
+    onPendingImportConsumed: () -> Unit,
+    onPendingAssistantConsumed: () -> Unit
 ) {
     val navController = rememberNavController()
+
+    // Тап по уведомлению помощника: переход к экрану «Помощник», когда NavHost готов.
+    LaunchedEffect(pendingOpenAssistant) {
+        if (pendingOpenAssistant) {
+            navController.navigate("assistant") {
+                launchSingleTop = true
+            }
+            onPendingAssistantConsumed()
+        }
+    }
 
     LaunchedEffect(pendingUrl) {
         if (!pendingUrl.isNullOrBlank()) {

@@ -51,10 +51,20 @@ class XrayApplication : Application() {
                 description = "Ответ модели, когда приложение свёрнуто"
             }
 
+            // Низкий приоритет: виден прогресс генерации локальной модели в фоне.
+            val assistantServiceChannel = NotificationChannel(
+                "assistant_service_channel",
+                "Генерация помощника",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Прогресс генерации ответа локальной модели"
+            }
+
             val notificationManager = getSystemService(NotificationManager::class.java)
             notificationManager.createNotificationChannel(channel)
             notificationManager.createNotificationChannel(assistantChannel)
-            AppLog.d(TAG, "Каналы уведомлений proxy_channel и assistant_channel созданы")
+            notificationManager.createNotificationChannel(assistantServiceChannel)
+            AppLog.d(TAG, "Каналы уведомлений proxy_channel, assistant_channel, assistant_service_channel созданы")
         }
     }
 

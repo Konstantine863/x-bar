@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.VpnService
 import com.xrayclient.app.data.DataStoreManager
 import com.xrayclient.app.service.ProxyService
+import androidx.core.content.ContextCompat
 import com.xrayclient.app.util.AppLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +54,7 @@ class BootReceiver : BroadcastReceiver() {
                     action = ProxyService.ACTION_START
                     putExtra(ProxyService.EXTRA_SERVER_ID, serverId)
                 }
-                context.startForegroundService(serviceIntent)
+                ContextCompat.startForegroundService(context, serviceIntent)
                 AppLog.i(TAG, "[BOOT] ProxyService запущен")
             } catch (t: Exception) {
                 AppLog.e(TAG, "[BOOT] ошибка автозапуска после перезагрузки", t)

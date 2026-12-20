@@ -97,6 +97,9 @@
     <string name="about_app">X-BAR</string>
     <string name="about_github">Проект на GitHub</string>
     <string name="about_releases">Релизы и обновления</string>
+    <string name="about_licenses">Лицензии</string>
+    <string name="about_licenses_title">Сторонние лицензии</string>
+    <string name="about_licenses_error">Не удалось загрузить текст лицензий</string>
     <string name="app_version">Версия %1$s</string>
     <string name="unknown">неизвестно</string>
     <string name="add_server">Добавить сервер</string>
@@ -221,9 +224,19 @@
     <string name="assistant_question_all_logs">Проанализируй весь лог за период и скажи, что мешает подключению.</string>
     <string name="assistant_background_hint">Модель считает в фоне. Можно свернуть приложение — пришлём уведомление с ответом.</string>
     <string name="assistant_notify_title">Помощник BAR-COM</string>
+    <string name="assistant_fgs_title">Помощник думает…</string>
+    <string name="assistant_fgs_text">Локальная модель обрабатывает запрос в фоне.</string>
+    <string name="assistant_notify_text">Ответ готов. Нажмите, чтобы открыть помощника.</string>
+    <string name="assistant_notify_open">Открыть помощника</string>
+    <string name="assistant_answer_error">Не удалось получить ответ: %1$s</string>
+    <string name="dev_show_model_process_title">Показывать процесс обработки запроса моделью</string>
+    <string name="dev_show_model_process_summary">Сырые строки вывода llama.cpp в панели помощника; работает только в режиме разработчика</string>
+    <string name="assistant_process_title">Процесс модели</string>
     <string name="model_tab_recommended">Рекомендованные</string>
     <string name="model_tab_light">Лёгкие модели</string>
     <string name="model_tab_heavy">Тяжёлые модели</string>
+    <string name="model_tab_downloaded">Загруженные модели</string>
+    <string name="model_tab_downloaded_empty">Скачанных моделей пока нет. Скачайте модель выше — она появится в этой вкладке.</string>
     <string name="model_requirements">ОЗУ от %1$d ГБ · %2$s · на диске %3$d МБ</string>
     <string name="model_risk">Риск на слабом телефоне: %1$s</string>
     <string name="logs_open_live">Логи в реальном времени</string>
@@ -625,4 +638,3 @@
     <string name="tv_footer_actions">Действия</string>
     <string name="tv_footer_ok">OK</string>
 </resources>
-
