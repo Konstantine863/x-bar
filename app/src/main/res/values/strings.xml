@@ -139,6 +139,7 @@
     <string name="error_import_empty">Не найдено ни одного сервера</string>
     <string name="error_file_empty">Файл пуст</string>
     <string name="error_file_read">Не удалось прочитать файл</string>
+    <string name="error_clipboard_not_url">В буфере обмена нет ссылки</string>
     <plurals name="servers_added">
         <item quantity="one">Добавлен %d сервер</item>
         <item quantity="few">Добавлено %d сервера</item>

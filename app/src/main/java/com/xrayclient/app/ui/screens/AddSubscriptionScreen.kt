@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,7 +44,7 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "AddSubscription"
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AddSubscriptionScreen(
     navController: NavController,
@@ -104,8 +106,9 @@ fun AddSubscriptionScreen(
         if (uri != null) readFile(uri)
     }
 
-    fun startImport() {
-        val sourceText = fileContent?.takeIf { it.isNotBlank() } ?: url.trim()
+    fun startImport(sourceOverride: String? = null) {
+        val sourceText = sourceOverride
+            ?: (fileContent?.takeIf { it.isNotBlank() } ?: url.trim())
         if (sourceText.isBlank() || isLoading) {
             AppLog.w(TAG, "[UI] импорт: пустой источник или уже идёт импорт (isLoading=$isLoading)")
             return
@@ -254,45 +257,47 @@ fun AddSubscriptionScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedButton(
                     onClick = {
                         val clip = clipboardManager.primaryClip
-                        if (clip != null && clip.itemCount > 0) {
-                            val text = clip.getItemAt(0).text?.toString()
-                            if (!text.isNullOrBlank()) {
-                                fileContent = null
-                                fileName = null
-                                url = text
-                                errorMessage = null
-                            }
+                        val text = if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0).text?.toString()?.trim()
+                        } else {
+                            null
+                        }
+                        val link = text?.takeIf {
+                            it.startsWith("http://", ignoreCase = true) ||
+                                it.startsWith("https://", ignoreCase = true)
+                        }
+                        if (link != null) {
+                            fileContent = null
+                            fileName = null
+                            url = link
+                            errorMessage = null
+                            startImport(link)
+                        } else {
+                            errorMessage = context.getString(R.string.error_clipboard_not_url)
                         }
                     },
                     enabled = !isLoading,
-                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.paste_short),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(text = stringResource(R.string.paste_short))
                 }
                 // На ТВ камеры нет: QR-сканирование скрываем, остаётся вставка из буфера и файл.
                 if (!LocalTvMode.current) {
                     OutlinedButton(
                         onClick = { navController.navigate("qr-scanner") },
-                        enabled = !isLoading,
-                        modifier = Modifier.weight(1f)
+                        enabled = !isLoading
                     ) {
                         Icon(Icons.Default.QrCode2, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.qr_short),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Text(text = stringResource(R.string.qr_short))
                     }
                 }
             }
