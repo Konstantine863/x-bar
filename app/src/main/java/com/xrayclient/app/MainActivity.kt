@@ -244,7 +244,7 @@ class MainActivity : ComponentActivity() {
         if (scheme == "xbar") {
             val importUrl = parseXbarImportLink(raw)
             if (importUrl == null) {
-                AppLog.w(TAG, "[UI] xbar-ссылка отклонена: ожидается xbar://import/<http(s)-url>")
+                AppLog.w(TAG, "[UI] xbar-ссылка отклонена: ожидается xbar://import?url=<http(s)-url> или xbar://import/<http(s)-url>")
                 return
             }
             pendingImportUrl = importUrl

@@ -684,7 +684,7 @@ fun ServerListScreen(
         }
     }
 
-    // Автоматический импорт подписки из xbar://import/...
+                    // Автоматический импорт подписки из xbar://import?url=... или xbar://import/...
     LaunchedEffect(pendingImportUrl, isAddingProvider) {
         val url = pendingImportUrl?.trim()
         if (!url.isNullOrEmpty() && !isAddingProvider) {

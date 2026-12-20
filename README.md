@@ -55,7 +55,7 @@ X-BAR connects to a provider panel (Marzban / Remnawave-style subscription URLs)
 - Android TV banner and icon, Leanback launcher entry.
 
 **Subscription sharing & deep links**
-- Deep link: `xbar://import/<subscription-url>` where the URL is raw http(s) or percent-encoded.
+- Deep link: `xbar://import?url=<subscription-url>` (also `xbar://import/<subscription-url>`) where the URL is raw http(s) or percent-encoded.
 - On the phone: provider menu → **Share** → by QR or as a JSON file (via the system share sheet).
 - On the TV: "Subscription transfer to TV" screen shows IP, port, token and a QR on a white backing; the phone scans it and sends the subscription over TCP.
 
@@ -118,13 +118,13 @@ Permissions: VPN service (`VpnService`), notifications (Android 13+), camera (QR
 Deep link format:
 
 ```
-xbar://import/https://panel.example.com/sub/TOKEN
+xbar://import?url=https://panel.example.com/sub/TOKEN
 ```
 
-The subscription URL may be raw or percent-encoded. Trigger it from a browser or via ADB:
+The legacy `xbar://import/<subscription-url>` form is also accepted. The subscription URL may be raw or percent-encoded. Trigger it from a browser or via ADB:
 
 ```bash
-adb shell am start -a android.intent.action.VIEW -d "xbar://import/https%3A%2F%2Fpanel.example.com%2Fsub%2FTOKEN"
+adb shell am start -a android.intent.action.VIEW -d "xbar://import?url=https%3A%2F%2Fpanel.example.com%2Fsub%2FTOKEN"
 ```
 
 Phone → TV transfer is described in the TV section above (QR or JSON over TCP on the same Wi-Fi).
@@ -287,7 +287,7 @@ X-BAR подключается к панели провайдера (подпи�
 - Баннер и иконка для Android TV, точка входа Leanback.
 
 **Передача подписки и deep-ссылки**
-- Deep-ссылка: `xbar://import/<subscription-url>`, где URL — обычный http(s) или percent-encoded.
+- Deep-ссылка: `xbar://import?url=<subscription-url>` (также `xbar://import/<subscription-url>`), где URL — обычный http(s) или percent-encoded.
 - На телефоне: меню провайдера → **«Поделиться»** → по QR или JSON-файлом (через системное меню отправки).
 - На ТВ: экран «Передача подписки на ТВ» показывает IP, порт, токен и QR на белой подложке; телефон сканирует QR и отправляет подписку по TCP.
 
@@ -350,13 +350,13 @@ X-BAR подключается к панели провайдера (подпи�
 Формат deep-ссылки:
 
 ```
-xbar://import/https://panel.example.com/sub/TOKEN
+xbar://import?url=https://panel.example.com/sub/TOKEN
 ```
 
-URL подписки может быть обычным или percent-encoded. Вызывается из браузера или через ADB:
+Старая форма `xbar://import/<subscription-url>` тоже поддерживается. URL подписки может быть обычным или percent-encoded. Вызывается из браузера или через ADB:
 
 ```bash
-adb shell am start -a android.intent.action.VIEW -d "xbar://import/https%3A%2F%2Fpanel.example.com%2Fsub%2FTOKEN"
+adb shell am start -a android.intent.action.VIEW -d "xbar://import?url=https%3A%2F%2Fpanel.example.com%2Fsub%2FTOKEN"
 ```
 
 Передача с телефона на ТВ описана в разделе про ТВ выше (QR или JSON по TCP в одной Wi-Fi-сети).
