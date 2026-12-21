@@ -11,7 +11,7 @@ An Android VPN client built around [Xray-core](https://github.com/XTLS/Xray-core
 [![CI](https://github.com/Konstantine863/x-bar/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Konstantine863/x-bar/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 
-X-BAR connects to a provider panel (Marzban / Remnawave-style subscription URLs), shows the node groups the panel exposes, and runs the selected outbound through Xray-core with `VpnService` + a SOCKS inbound. Traffic limits, provider ordering, group pinning and the JSON view of the generated config all live in one dark UI. No account database, no telemetry, no analytics SDKs.
+X-BAR connects to a provider panel (Marzban / Remnawave-style / 3X-UI subscription URLs), shows the node groups the panel exposes, and runs the selected outbound through Xray-core with `VpnService` + a SOCKS inbound. Traffic limits, provider ordering, group pinning and the JSON view of the generated config all live in one dark UI. No account database, no telemetry, no analytics SDKs.
 
 ## Screenshots
 
