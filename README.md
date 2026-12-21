@@ -220,6 +220,13 @@ Publishing is one command: push the tag. [`release.yml`](.github/workflows/relea
 - **AmneziaWG or assistant missing on a 32-bit device** — expected: those native libraries are 64-bit only.
 - **Logs** — verbose mode plus live view on the Logs screen; "Share log" exports them (on TV as text).
 
+## Support the project
+
+X-BAR is developed and maintained on a non-commercial basis. If you find the project useful, you can support its development:
+
+- Ethereum (ETH) receiving address: `0xF7740eed62dB7876fcBf7F82EbAD838bB51D91dA`
+- BNB Smart Chain (BNB) receiving address: `0xF7740eed62dB7876fcBf7F82EbAD838bB51D91dA`
+
 ## Disclaimer
 
 X-BAR is a client — it does not provide servers, subscriptions or access. Use it only with providers and networks you are allowed to use, and follow the laws of your jurisdiction.
@@ -451,6 +458,13 @@ app/src/main/java/com/xrayclient/app/
 - **ТВ не получает подписку** — оба устройства должны быть в одной Wi-Fi-сети; проверьте IP/порт/токен на экране ТВ и что телефон отсканировал QR (или выбрал JSON-файл).
 - **На 32-битном устройстве нет AmneziaWG или помощника** — так и задумано: эти нативные библиотеки только 64-битные.
 - **Логи** — подробный режим и живое отображение на экране логов; «Поделиться логом» экспортирует их (на ТВ — текстом).
+
+## Поддержка проекта
+
+X-BAR развивается и поддерживается на некоммерческой основе. Если проект вам полезен, вы можете поддержать его развитие:
+
+- Мой адрес в сети Ethereum для получения: `0xF7740eed62dB7876fcBf7F82EbAD838bB51D91dA`
+- Мой адрес в сети BNB Smart Chain для получения: `0xF7740eed62dB7876fcBf7F82EbAD838bB51D91dA`
 
 ## Отказ от ответственности
 
