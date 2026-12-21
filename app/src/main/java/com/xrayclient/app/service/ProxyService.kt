@@ -15,7 +15,7 @@ import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import com.xrayclient.app.MainActivity
 import com.xrayclient.app.R
-import com.xrayclient.awg.Awg
+import com.xrayclient.app.awg.AwgEngineClient
 import com.xrayclient.app.core.AwgConfig
 import com.xrayclient.app.core.ConnState
 import com.xrayclient.app.core.FastPing
@@ -609,12 +609,13 @@ class ProxyService : VpnService() {
                 "endpoint-префиксов=${endpointPrefixes.size}, собственное приложение в VPN=true"
         )
         val pfd = builder.establish() ?: throw IllegalStateException("VPN не разрешён пользователем")
-        // fd передаётся нативной стороне: detachFd снимает владение, иначе Java закроет его дважды
-        val rawFd = pfd.detachFd()
-        pfd.close()
-        AppLog.i(TAG, "[AWG] establish: fd=$rawFd, mtu=${cfg.mtu}, прошло ${System.currentTimeMillis() - tunStartedAt} мс")
+        // tun остаётся у VpnService; Binder передаёт в :awg дубликат fd для нативного движка
+        tun = pfd
+        AppLog.i(TAG, "[AWG] establish: fd=${pfd.fd}, mtu=${cfg.mtu}, прошло ${System.currentTimeMillis() - tunStartedAt} мс")
 
-        val startError = withContext(Dispatchers.IO) { Awg.start(rawFd.toLong(), cfg.mtu.toLong(), uapiCfg.toUapi()) }
+        val startError = withContext(Dispatchers.IO) {
+            AwgEngineClient.start(this@ProxyService, pfd, cfg.mtu.toLong(), uapiCfg.toUapi())
+        }
         if (startError.isNotEmpty()) throw IllegalStateException("AmneziaWG: $startError")
         awgActive = true
         lastAwgRx = 0L
@@ -672,7 +673,7 @@ class ProxyService : VpnService() {
                 notifLines = runCatching { DataStoreManager(applicationContext).loadNotificationLines() }
                     .getOrNull() ?: notifLines
             }
-            val raw = withContext(Dispatchers.IO) { runCatching { Awg.stats() }.getOrDefault("") }
+            val raw = withContext(Dispatchers.IO) { AwgEngineClient.stats() }
             if (raw.isNotEmpty()) {
                 val parts = raw.split('\t')
                 val rx = parts.getOrNull(0)?.toLongOrNull() ?: -1L
@@ -1192,7 +1193,7 @@ class ProxyService : VpnService() {
         if (awgActive) {
             try {
                 AppLog.i(TAG, "[AWG] отключение: тип=${activeConnectionLabel ?: "AmneziaWG"}, причина=releaseTunnel")
-                Awg.stop()
+                AwgEngineClient.stop()
                 AppLog.d(TAG, "[SERVICE] releaseTunnel: движок AmneziaWG остановлен")
             } catch (e: Exception) {
                 AppLog.e(TAG, "[SERVICE] releaseTunnel: ошибка остановки AmneziaWG", e)

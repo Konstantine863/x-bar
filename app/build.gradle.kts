@@ -63,6 +63,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
     // JVM unit-тесты: android-заглушки (android.util.Log) не бросают "not mocked";
