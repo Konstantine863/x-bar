@@ -44,6 +44,9 @@ object RulesAssistant {
 
     private const val CONNECTED_MARK = "[CONNECT] состояние CONNECTED"
 
+    private val AWG_CONNECTION_TYPE = Regex("""\[AWG] подключение: тип=([^,]+)""")
+    private val AWG_LAST_TOTAL_SILENT = Regex("""\[AWG] итого upload=\d+, download=0 \(дельта \d+/0\)""")
+
     private val TRAFFIC_TOTAL =
         Regex("""\[TRAFFIC] итого upload=(\d+), download=(\d+).*?дельта (\d+)/(\d+)""")
 
@@ -140,6 +143,16 @@ object RulesAssistant {
                     "\\[WATCHDOG] трафика нет|\\[WATCHDOG] попытки исчерпаны",
                     RegexOption.IGNORE_CASE
                 )
+            ),
+            Rule(
+                title = "Ошибка подключения AmneziaWG/Wireguard",
+                severity = Severity.ERROR,
+                hint = "Проверьте .conf/vpn-ключ, endpoint и разрешение VPN. " +
+                    "Если ошибка повторяется — отправьте строку из лога в поддержку провайдера.",
+                pattern = Regex(
+                    "AmneziaWG: (?:не удалось|в \\.conf нет|VPN не разрешён)|\\[AWG] (?:не удалось определить IP endpoint|ошибка|маршрут .* пропущен|excludeRoute\\(endpoint)",
+                    RegexOption.IGNORE_CASE
+                )
             )
         )
 
@@ -184,6 +197,18 @@ object RulesAssistant {
                 detail = "Состояние CONNECTED, трафик не менялся ${idle / 1000} с.",
                 hint = "Откройте любой сайт для проверки. Если страницы не грузятся — " +
                     "переподключитесь или смените узел."
+            )
+        }
+
+        // AmneziaWG/Wireguard: после CONNECTED счётчики растут только на отправку —
+        // handshake/ответ сервера не проходит. Ждём несколько тиков, чтобы не ловить старт.
+        val awgTraffic = lines.filter { it.text.contains("[AWG] итого") }.takeLast(10)
+        if (awgTraffic.size >= 10 && awgTraffic.all { AWG_LAST_TOTAL_SILENT.containsMatchIn(it.text) }) {
+            findings += AssistantFinding(
+                severity = Severity.WARNING,
+                title = "AmneziaWG/Wireguard не получает ответ сервера",
+                detail = "За 10 последних тиков трафика download=0. Последняя запись: ${truncate(awgTraffic.last().text)}",
+                hint = "Проверьте endpoint, ключи и MTU в конфиге; попробуйте другую сеть или переподключитесь."
             )
         }
 
@@ -300,8 +325,12 @@ object RulesAssistant {
         }
         val lastError = RuntimeStatus.error.value?.takeIf { it.isNotBlank() }
             ?: lines.lastOrNull { it.text.contains(" E/") }?.text
+        val awgType = lines.lastOrNull { AWG_CONNECTION_TYPE.containsMatchIn(it.text) }
+            ?.let { AWG_CONNECTION_TYPE.find(it.text)?.groupValues?.getOrNull(1)?.trim() }
+            ?.takeIf { it.isNotBlank() }
         return buildString {
             append("Состояние: $state. Узлов: $servers, провайдеров: $providers.")
+            if (awgType != null) append(" Тип подключения: $awgType.")
             if (lastError != null) append(" Последняя ошибка: ${truncate(lastError, 160)}")
         }
     }

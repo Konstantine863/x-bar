@@ -91,6 +91,8 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         private val TUNNEL_LAN_KEY = booleanPreferencesKey("tunnel_lan")
         private val TUNNEL_PER_APP_MODE_KEY = stringPreferencesKey("tunnel_per_app_mode")
         private val TUNNEL_PER_APP_LIST_KEY = stringSetPreferencesKey("tunnel_per_app_list")
+        private val TUNNEL_PER_APP_VPN_KEY = stringSetPreferencesKey("tunnel_per_app_vpn_list")
+        private val TUNNEL_PER_APP_DIRECT_KEY = stringSetPreferencesKey("tunnel_per_app_direct_list")
         private val TUNNEL_ROUTING_UA_KEY = stringPreferencesKey("tunnel_routing_ua")
         private val SHOW_SUB_RULES_KEY = booleanPreferencesKey("show_subscription_rules")
         private val TV_MODE_KEY = stringPreferencesKey("tv_mode")
@@ -645,6 +647,34 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         context.dataStore.edit { it[TUNNEL_PER_APP_LIST_KEY] = value }
     }
 
+    /** Приложения, которые идут через VPN (allowlist). Старые настройки мигрируют при первом чтении. */
+    suspend fun loadPerAppVpnList(): Set<String> {
+        val prefs = context.dataStore.data.first()
+        val vpn = prefs[TUNNEL_PER_APP_VPN_KEY]
+        if (vpn != null || prefs[TUNNEL_PER_APP_DIRECT_KEY] != null) return vpn ?: emptySet()
+        val legacyMode = (prefs[TUNNEL_PER_APP_MODE_KEY] ?: "off").trim().lowercase()
+        return if (legacyMode == "on") prefs[TUNNEL_PER_APP_LIST_KEY] ?: emptySet() else emptySet()
+    }
+
+    suspend fun savePerAppVpnList(value: Set<String>) {
+        AppLog.d(TAG, "save tunnel_per_app_vpn_list: ${value.size} приложений")
+        context.dataStore.edit { it[TUNNEL_PER_APP_VPN_KEY] = value }
+    }
+
+    /** Приложения, которые идут напрямую, без VPN (denylist). */
+    suspend fun loadPerAppDirectList(): Set<String> {
+        val prefs = context.dataStore.data.first()
+        val direct = prefs[TUNNEL_PER_APP_DIRECT_KEY]
+        if (direct != null || prefs[TUNNEL_PER_APP_VPN_KEY] != null) return direct ?: emptySet()
+        val legacyMode = (prefs[TUNNEL_PER_APP_MODE_KEY] ?: "off").trim().lowercase()
+        return if (legacyMode == "bypass") prefs[TUNNEL_PER_APP_LIST_KEY] ?: emptySet() else emptySet()
+    }
+
+    suspend fun savePerAppDirectList(value: Set<String>) {
+        AppLog.d(TAG, "save tunnel_per_app_direct_list: ${value.size} приложений")
+        context.dataStore.edit { it[TUNNEL_PER_APP_DIRECT_KEY] = value }
+    }
+
     suspend fun loadRoutingUa(): String = stringPref(TUNNEL_ROUTING_UA_KEY, "chrome-android")
     suspend fun saveRoutingUa(value: String) = saveStringPref(TUNNEL_ROUTING_UA_KEY, value)
 
@@ -1079,7 +1109,6 @@ private val LOG_RETENTION_DAYS_KEY = intPreferencesKey("log_retention_days")
 private val FRAGMENT_PACKETS_KEY = stringPreferencesKey("tunnel_fragment_packets")
 private val FRAGMENT_LENGTH_KEY = stringPreferencesKey("tunnel_fragment_length")
 private val FRAGMENT_INTERVAL_KEY = stringPreferencesKey("tunnel_fragment_interval")
-
 
 
 

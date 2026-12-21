@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** US3 (T018): вкладка «Загруженные модели» и чистая фильтрация modelsForTab. */
+/** Вкладки моделей: «Загруженные модели» и старая фильтрация modelsForTab. */
 class AssistantModelTabsTest {
 
     private fun model(id: String, recommended: Boolean = false, tier: ModelTier = ModelTier.LIGHT) =
@@ -53,12 +53,10 @@ class AssistantModelTabsTest {
 
     @Test
     fun fallbackNeverPicksUndownloadedModel() {
-        // Экран при переключении вкладки выбирает первую модель вкладки;
-        // если скачанных нет, выбирать нечего — fallback оставляет текущий выбор.
         assertNull(modelsForTab(models, ModelTab.DOWNLOADED, emptySet()).firstOrNull())
         val downloaded = setOf("c")
         modelsForTab(models, ModelTab.DOWNLOADED, downloaded).forEach {
-            assertTrue("выбор со вкладки DOWNLOADED обязан быть скачанной моделью", it.id in downloaded)
+            assertTrue(it.id in downloaded)
         }
     }
 }

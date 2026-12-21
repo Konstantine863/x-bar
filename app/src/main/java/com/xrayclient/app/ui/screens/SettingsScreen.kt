@@ -260,8 +260,8 @@ private fun SettingsContent(
     var fragmentInterval by remember { mutableStateOf("10-20") }
     var logRetentionDays by remember { mutableStateOf(AppLog.DEFAULT_RETENTION_DAYS) }
     var lan by remember { mutableStateOf(false) }
-    var perAppMode by remember { mutableStateOf("off") }
-    var perAppSelected by remember { mutableStateOf(0) }
+    var perAppVpnSelected by remember { mutableStateOf(0) }
+    var perAppDirectSelected by remember { mutableStateOf(0) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var devMode by remember { mutableStateOf(false) }
     var devMenuEnabled by remember { mutableStateOf(true) }
@@ -362,8 +362,8 @@ private fun SettingsContent(
         fragmentInterval = dataStoreManager.loadFragmentInterval()
         logRetentionDays = dataStoreManager.loadLogRetentionDays()
         lan = dataStoreManager.loadLan()
-        perAppMode = dataStoreManager.loadPerAppMode()
-        perAppSelected = dataStoreManager.loadPerAppList().size
+        perAppVpnSelected = dataStoreManager.loadPerAppVpnList().size
+        perAppDirectSelected = dataStoreManager.loadPerAppDirectList().size
         devMode = dataStoreManager.loadDevMode()
         devMenuEnabled = dataStoreManager.loadDevMenuEnabled()
         reloadProviders()
@@ -1070,10 +1070,10 @@ private fun SettingsContent(
 
             Section("tunnel", R.string.section_tunnel) {
             SettingsCard {
-                val perAppNote = when (perAppMode) {
-                    "on" -> stringResource(R.string.tunnel_per_app_on, perAppSelected)
-                    "bypass" -> stringResource(R.string.tunnel_per_app_bypass, perAppSelected)
-                    else -> stringResource(R.string.tunnel_per_app_off)
+                val perAppNote = if (perAppVpnSelected == 0 && perAppDirectSelected == 0) {
+                    stringResource(R.string.tunnel_per_app_off)
+                } else {
+                    stringResource(R.string.tunnel_per_app_split, perAppVpnSelected, perAppDirectSelected)
                 }
                 SettingsNavigateRow(
                     title = stringResource(R.string.tunnel_routing),

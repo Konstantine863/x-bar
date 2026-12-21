@@ -31,6 +31,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.xrayclient.app.R
+import com.xrayclient.app.core.AmneziaQrAssembler
 import com.xrayclient.app.ui.components.GradientTitle
 import com.xrayclient.app.ui.components.XrayBackground
 import com.xrayclient.app.util.AppLog
@@ -50,6 +51,8 @@ fun QRScannerScreen(navController: NavController) {
     }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var isScanned by remember { mutableStateOf(false) }
+    var qrProgress by remember { mutableStateOf<String?>(null) }
+    val qrAssembler = remember { AmneziaQrAssembler() }
 
     fun finishWithResult(raw: String) {
         if (isScanned || raw.isBlank()) return
@@ -130,7 +133,23 @@ fun QRScannerScreen(navController: NavController) {
                     val lifecycleOwner = LocalLifecycleOwner.current
                     CameraPreview(
                         lifecycleOwner = lifecycleOwner,
-                        onBarcode = { raw -> finishWithResult(raw) },
+                        onBarcode = { raw ->
+                            if (!isScanned) {
+                                val step = qrAssembler.accept(raw)
+                                when {
+                                    step == null -> finishWithResult(raw)
+                                    step.result != null -> {
+                                        qrProgress = null
+                                        finishWithResult(step.result)
+                                    }
+                                    else -> qrProgress = context.getString(
+                                        R.string.qr_multipart_progress,
+                                        step.got,
+                                        step.total
+                                    )
+                                }
+                            }
+                        },
                         onError = { message ->
                             if (cameraError == null) {
                                 cameraError = message.ifBlank {
@@ -170,6 +189,14 @@ fun QRScannerScreen(navController: NavController) {
                                 text = stringResource(R.string.qr_instruction),
                                 style = MaterialTheme.typography.bodyMedium
                             )
+                            qrProgress?.let { progress ->
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = progress,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             cameraError?.let { message ->
                                 Spacer(Modifier.height(8.dp))
                                 Text(

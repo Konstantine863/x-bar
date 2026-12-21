@@ -125,6 +125,7 @@
     <string name="qr_short">QR-код</string>
     <string name="qr_scan_title">Сканирование QR-кода</string>
     <string name="qr_instruction">Наведите камеру на QR-код со ссылкой сервера</string>
+    <string name="qr_multipart_progress">Отсканируйте следующий QR-код (%1$d из %2$d)</string>
     <string name="grant_permission">Разрешить доступ</string>
     <string name="error_camera_permission">Нет разрешения на использование камеры</string>
     <string name="error_camera_unavailable">Не удалось запустить камеру</string>
@@ -238,6 +239,12 @@
     <string name="model_tab_heavy">Тяжёлые модели</string>
     <string name="model_tab_downloaded">Загруженные модели</string>
     <string name="model_tab_downloaded_empty">Скачанных моделей пока нет. Скачайте модель выше — она появится в этой вкладке.</string>
+    <string name="model_add_manual">Добавить модель по URL и API</string>
+    <string name="model_add_title">Добавить модель</string>
+    <string name="model_name_hint">Название</string>
+    <string name="model_url_hint">URL модели (GGUF)</string>
+    <string name="model_api_hint">API-ключ (необязательно)</string>
+    <string name="model_add_save">Добавить</string>
     <string name="model_requirements">ОЗУ от %1$d ГБ · %2$s · на диске %3$d МБ</string>
     <string name="model_risk">Риск на слабом телефоне: %1$s</string>
     <string name="logs_open_live">Логи в реальном времени</string>
@@ -263,8 +270,11 @@
     <string name="add_provider">Добавить провайдера</string>
     <string name="provider_nodes">%1$d узлов</string>
     <string name="provider_updated">обновлено %1$s</string>
+    <string name="provider_added_at">добавлено %1$s</string>
     <string name="provider_never_updated">не обновлялась</string>
     <string name="provider_menu_change_url">Изменить ссылку</string>
+    <string name="provider_menu_rename">Переименовать</string>
+    <string name="provider_name_hint">Название подключения</string>
     <string name="provider_menu_refresh">Обновить подписку</string>
     <string name="provider_menu_pin">Закрепить сверху</string>
     <string name="provider_menu_unpin">Открепить</string>
@@ -302,6 +312,8 @@
     <string name="provider_title_hint">Название провайдера</string>
     <string name="provider_refresh_failed">Не удалось обновить подписку</string>
     <string name="provider_refreshed">Подписка обновлена</string>
+    <string name="provider_add_failed">Не удалось добавить подключение</string>
+    <string name="provider_added">Подключение добавлено</string>
     <string name="group_nodes_count">%1$d</string>
 
     <!-- функции подписки в настройках -->
@@ -458,7 +470,14 @@
     <string name="perapp_mode_off">Выкл</string>
     <string name="perapp_mode_on">Вкл</string>
     <string name="perapp_mode_bypass">Обход</string>
-    <string name="perapp_mode_note">Вкл — только отмеченные приложения идут через VPN. Обход — все, кроме отмеченных.</string>
+    <string name="perapp_mode_note">Через VPN — отмеченные приложения идут через VPN, остальные напрямую. Напрямую — отмеченные приложения идут без VPN, остальные через VPN. Если заполнены оба списка, приоритет у «Через VPN».</string>
+    <string name="perapp_tab_vpn">Через VPN</string>
+    <string name="perapp_tab_direct">Напрямую (без VPN)</string>
+    <string name="perapp_count_vpn">Через VPN: %1$d</string>
+    <string name="perapp_count_direct">Напрямую: %1$d</string>
+    <string name="perapp_select_all">Выбрать все</string>
+    <string name="perapp_clear_all">Снять выбор</string>
+    <string name="tunnel_per_app_split">Через VPN: %1$d · Напрямую: %2$d</string>
     <string name="perapp_search">Поиск приложений</string>
     <string name="perapp_selected">Выбрано: %1$d</string>
     <string name="perapp_empty">Приложения не найдены</string>

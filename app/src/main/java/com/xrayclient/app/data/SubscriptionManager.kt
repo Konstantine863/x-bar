@@ -175,7 +175,10 @@ class SubscriptionManager(context: Context? = null) {
     private fun parseLines(raw: String): List<Server> {
         var text = raw.removePrefix("\uFEFF").trim()
         if (text.isEmpty()) return emptyList()
-        // AmneziaWG: обычный .conf (INI), а не список ссылок
+        // AmneziaVPN: ключ vpn:// (JSON в zlib+base64url) или обычный .conf (INI)
+        if (text.lineSequence().any { it.trim().startsWith("vpn://", ignoreCase = true) }) {
+            return parseAmneziaConf(text)
+        }
         if (text.contains("[Interface]", ignoreCase = true)) return parseAmneziaConf(text)
         if (!text.contains("://")) {
             val decoded = base64Decode(text)

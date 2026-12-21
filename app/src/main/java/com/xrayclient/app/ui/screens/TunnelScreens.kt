@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xrayclient.app.R
 import com.xrayclient.app.data.DataStoreManager
+import com.xrayclient.app.core.PerAppSelection
 import com.xrayclient.app.model.Managed
 import com.xrayclient.app.model.Provider
 import com.xrayclient.app.ui.components.GradientTitle
@@ -351,22 +353,17 @@ fun AppProxyScreen(onBack: () -> Unit) {
     val ds = remember { DataStoreManager(context.applicationContext) }
     val scope = rememberCoroutineScope()
 
-    var mode by remember { mutableStateOf("off") }
+    var listTab by remember { mutableStateOf(0) } // 0 — через VPN, 1 — напрямую
+    var selection by remember { mutableStateOf(PerAppSelection()) }
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     val apps = remember { mutableStateListOf<AppEntry>() }
-    val selected = remember { mutableStateListOf<String>() }
-
-    // Выключение режима не стирает выбранный список приложений: это данные пользователя,
-    // при повторном включении он должен остаться.
-    fun persistMode(value: String) {
-        mode = value
-        scope.launch { ds.savePerAppMode(value) }
-    }
 
     LaunchedEffect(Unit) {
-        mode = ds.loadPerAppMode()
-        selected.addAll(ds.loadPerAppList())
+        selection = PerAppSelection(
+            vpn = ds.loadPerAppVpnList(),
+            direct = ds.loadPerAppDirectList()
+        )
         // queryIntentActivities + loadIcon для всех приложений — IO, в главном потоке это фриз UI.
         val entries = withContext(Dispatchers.IO) {
             val pm = context.packageManager
@@ -403,28 +400,32 @@ fun AppProxyScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             TunnelCard {
-                TunnelChoiceRow(
-                    title = null,
-                    options = listOf(
-                        "off" to stringResource(R.string.perapp_mode_off),
-                        "on" to stringResource(R.string.perapp_mode_on),
-                        "bypass" to stringResource(R.string.perapp_mode_bypass)
-                    ),
-                    selected = mode,
-                    onSelect = { persistMode(it) }
-                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = listTab == 0,
+                        onClick = { listTab = 0 },
+                        label = { Text(stringResource(R.string.perapp_tab_vpn)) }
+                    )
+                    FilterChip(
+                        selected = listTab == 1,
+                        onClick = { listTab = 1 },
+                        label = { Text(stringResource(R.string.perapp_tab_direct)) }
+                    )
+                }
                 Text(
                     text = stringResource(R.string.perapp_mode_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (mode != "off") {
-                    Text(
-                        text = stringResource(R.string.perapp_selected, selected.size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.perapp_count_vpn, selection.vpn.size) +
+                        " · " + stringResource(R.string.perapp_count_direct, selection.direct.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
             OutlinedTextField(
@@ -438,6 +439,40 @@ fun AppProxyScreen(onBack: () -> Unit) {
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp)
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val updated = selection.selectAll(filtered.map { it.pkg }, toVpn = listTab == 0)
+                        selection = updated
+                        scope.launch {
+                            ds.savePerAppVpnList(updated.vpn)
+                            ds.savePerAppDirectList(updated.direct)
+                        }
+                    },
+                    enabled = filtered.isNotEmpty(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.perapp_select_all))
+                }
+                OutlinedButton(
+                    onClick = {
+                        val updated = selection.clearList(toVpn = listTab == 0)
+                        selection = updated
+                        scope.launch {
+                            ds.savePerAppVpnList(updated.vpn)
+                            ds.savePerAppDirectList(updated.direct)
+                        }
+                    },
+                    enabled = if (listTab == 0) selection.vpn.isNotEmpty() else selection.direct.isNotEmpty(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.perapp_clear_all))
+                }
+            }
 
             when {
                 loading -> Text(
@@ -459,12 +494,15 @@ fun AppProxyScreen(onBack: () -> Unit) {
                         items(visible, key = { it.pkg }) { app ->
                             AppRow(
                                 app = app,
-                                checked = selected.contains(app.pkg),
-                                enabled = mode != "off"
+                                checked = if (listTab == 0) app.pkg in selection.vpn else app.pkg in selection.direct,
+                                enabled = true
                             ) {
-                                if (selected.contains(app.pkg)) selected.remove(app.pkg)
-                                else selected.add(app.pkg)
-                                scope.launch { ds.savePerAppList(selected.toSet()) }
+                                val updated = selection.toggle(app.pkg, toVpn = listTab == 0)
+                                selection = updated
+                                scope.launch {
+                                    ds.savePerAppVpnList(updated.vpn)
+                                    ds.savePerAppDirectList(updated.direct)
+                                }
                             }
                         }
                         if (filtered.size > 200) {
