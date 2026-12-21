@@ -65,6 +65,8 @@ data class XraySettings(
     val lan: Boolean = false,
     val perAppMode: String = "off",
     val perAppList: Set<String> = emptySet(),
+    val perAppVpnList: Set<String> = emptySet(),
+    val perAppDirectList: Set<String> = emptySet(),
     val socksAuth: Boolean = false,
     val socksUser: String = "",
     val socksPass: String = "",

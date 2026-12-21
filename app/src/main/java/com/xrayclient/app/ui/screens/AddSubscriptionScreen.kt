@@ -271,7 +271,8 @@ fun AddSubscriptionScreen(
                         }
                         val link = text?.takeIf {
                             it.startsWith("http://", ignoreCase = true) ||
-                                it.startsWith("https://", ignoreCase = true)
+                                it.startsWith("https://", ignoreCase = true) ||
+                                it.startsWith("vpn://", ignoreCase = true)
                         }
                         if (link != null) {
                             fileContent = null
@@ -305,7 +306,8 @@ fun AddSubscriptionScreen(
             }
 
             OutlinedButton(
-                onClick = { filePickerLauncher.launch(arrayOf("text/*")) },
+        // .conf/.vpn часто приходят как application/octet-stream или без MIME — не фильтруем.
+        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
                 enabled = !isLoading,
                 modifier = Modifier.fillMaxWidth()
             ) {

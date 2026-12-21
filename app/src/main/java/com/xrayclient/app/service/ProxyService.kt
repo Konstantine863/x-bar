@@ -72,6 +72,8 @@ class ProxyService : VpnService() {
     @Volatile private var exitIp: String? = null
     @Volatile private var exitIpAtMs: Long = 0L
     @Volatile private var exitIpRefreshing: Boolean = false
+    /** Человекочитаемое имя текущего подключения для строки уведомления. */
+    @Volatile private var activeConnectionLabel: String? = null
     /** SOCKS-порт текущей сессии — нужен для периодического обновления выходного IP. */
     @Volatile private var currentSocksPort: Int = DEFAULT_SOCKS_PORT
     /** Когда последний раз планировали обновление IP (монотонные мс). */
@@ -331,7 +333,7 @@ class ProxyService : VpnService() {
                         "[TUN] настройки: socks=${settings.socksPort}, http=${if (settings.httpInbound) "on:${settings.httpPort}" else "off"}, " +
                             "sniffing=${settings.sniffing}, dnsJson=${settings.dnsJson}, dnsLocal=${settings.dnsLocal}, " +
                             "fragment=${settings.fragment}, mux=${settings.mux}/${settings.muxTcp}/${settings.muxXudp}/${settings.muxQuic}, " +
-                            "lan=${settings.lan}, perApp=${settings.perAppMode}/${settings.perAppList.size}, " +
+            "lan=${settings.lan}, perAppVpn=${settings.perAppVpnList.size}, perAppDirect=${settings.perAppDirectList.size}, " +
                             "socksAuth=${settings.socksAuth}, ua=${settings.routingUa}"
                     )
                     engine = XrayEngine(settings.socksPort)
@@ -377,6 +379,16 @@ class ProxyService : VpnService() {
                             )
                     )
                     if (provider != null) logUnsupportedParams(provider)
+
+                    activeConnectionLabel = when {
+                        isGroup -> group.orEmpty()
+                        target?.protocol == Protocol.AmneziaWG -> {
+                            val awgConfig = target?.awgConfig.orEmpty()
+                            val cfg = runCatching { AwgConfig.parse(awgConfig) }.getOrNull()
+                            if (cfg != null && cfg.obfuscation.isNotEmpty()) "AmneziaWG" else "Wireguard"
+                        }
+                        else -> target?.name?.takeIf { it.isNotBlank() } ?: "VPN"
+                    }.ifBlank { "VPN" }
 
                     if (gen != generation) {
                         AppLog.w(TAG, "[CONNECT] generation $gen устарел (текущая $generation), отмена")
@@ -519,6 +531,7 @@ class ProxyService : VpnService() {
                     // новое подключение — прежний адрес мог быть с другого узла, показываем актуальный
                     exitIp = null
                     exitIpAtMs = 0L
+                    exitIpRefreshing = false
                     scope.launch {
                         // ядро принимает SOCKS не мгновенно после CONNECTED — даём ему пару секунд,
                         // иначе первые попытки рвутся на handshake/EOF
@@ -555,10 +568,18 @@ class ProxyService : VpnService() {
     private suspend fun connectAmnezia(gen: Int, node: Server, provider: Provider?, settings: XraySettings) {
         val cfg = AwgConfig.parse(node.awgConfig)
             ?: throw IllegalStateException("AmneziaWG: не удалось разобрать .conf узла")
+        val endpointPrefixes = resolveAwgEndpointPrefixes(cfg.endpointHost)
+        val resolvedHost = endpointPrefixes.firstOrNull()?.address?.hostAddress
+            ?.takeIf { it.isNotBlank() } ?: cfg.endpointHost
+        val uapiCfg = if (resolvedHost != cfg.endpointHost) cfg.copy(endpointHost = resolvedHost) else cfg
+        val connectionType = if (cfg.obfuscation.isNotEmpty()) "AmneziaWG" else "Wireguard"
+        val dns = cfg.dns.ifEmpty { listOf("1.1.1.1") }
         AppLog.i(
             TAG,
-            "[AWG] узел=${node.name}, endpoint=${cfg.endpointHost}:${cfg.endpointPort}, адресов=${cfg.addresses.size}, " +
-                "маршрутов=${cfg.allowedIps.size}, dns=${cfg.dns.size}, mtu=${cfg.mtu}"
+            "[AWG] подключение: тип=$connectionType, провайдер=\"${provider?.title.orEmpty()}\" (id=${provider?.id.orEmpty()}), " +
+                "узел=${node.name} (id=${node.id}), endpoint=${cfg.endpointHost}:${cfg.endpointPort} -> $resolvedHost:${cfg.endpointPort}, " +
+                "адреса=${cfg.addresses.joinToString(",")}, маршруты=${cfg.allowedIps.joinToString(",")}, " +
+                "dns=${dns.joinToString(",")}, mtu=${cfg.mtu}, обфускация=${cfg.obfuscation.joinToString(",") { it.first }}"
         )
         val tunStartedAt = System.currentTimeMillis()
         val builder = Builder()
@@ -570,7 +591,6 @@ class ProxyService : VpnService() {
             added++
         }
         if (added == 0) throw IllegalStateException("AmneziaWG: в .conf нет Address")
-        val dns = cfg.dns.ifEmpty { listOf("1.1.1.1") }
         dns.forEach { builder.addDnsServer(it) }
         cfg.allowedIps.forEach { route ->
             val parts = route.split("/")
@@ -582,14 +602,19 @@ class ProxyService : VpnService() {
                     .onFailure { AppLog.w(TAG, "[AWG] маршрут '$route' пропущен: ${it.message}") }
             }
         }
-        applyTunParams(builder, provider, settings)
+        applyTunParams(builder, provider, settings, endpointPrefixes)
+        AppLog.i(
+            TAG,
+            "[AWG] маршрутизация: perAppVpn=${settings.perAppVpnList.size}, perAppDirect=${settings.perAppDirectList.size}, lan=${settings.lan}, " +
+                "endpoint-префиксов=${endpointPrefixes.size}, собственное приложение в VPN=true"
+        )
         val pfd = builder.establish() ?: throw IllegalStateException("VPN не разрешён пользователем")
         // fd передаётся нативной стороне: detachFd снимает владение, иначе Java закроет его дважды
         val rawFd = pfd.detachFd()
         pfd.close()
         AppLog.i(TAG, "[AWG] establish: fd=$rawFd, mtu=${cfg.mtu}, прошло ${System.currentTimeMillis() - tunStartedAt} мс")
 
-        val startError = withContext(Dispatchers.IO) { Awg.start(rawFd.toLong(), cfg.mtu.toLong(), cfg.toUapi()) }
+        val startError = withContext(Dispatchers.IO) { Awg.start(rawFd.toLong(), cfg.mtu.toLong(), uapiCfg.toUapi()) }
         if (startError.isNotEmpty()) throw IllegalStateException("AmneziaWG: $startError")
         awgActive = true
         lastAwgRx = 0L
@@ -609,8 +634,19 @@ class ProxyService : VpnService() {
         lastTickMs = SystemClock.elapsedRealtime()
         exitIp = null
         exitIpAtMs = 0L
+        exitIpRefreshing = false
+        lastIpTickMs = SystemClock.elapsedRealtime()
         AppLog.i(TAG, "[AWG] состояние CONNECTED, generation=$gen")
         updateNotification(notificationText())
+        // В AmneziaWG нет локального SOCKS: внешний адрес узнаём напрямую через TUN.
+        scope.launch {
+            delay(2_500)
+            refreshExitIp(gen, 0, useSocks = false)
+            if (gen == generation && exitIp == null) {
+                delay(8_000)
+                refreshExitIp(gen, 0, useSocks = false)
+            }
+        }
         scope.launch {
             try {
                 DataStoreManager(this@ProxyService).saveLastServerId(node.id)
@@ -664,6 +700,13 @@ class ProxyService : VpnService() {
                 }
             }
             updateNotification(notificationText())
+            val ipTickNow = SystemClock.elapsedRealtime()
+            if (ipTickNow - lastIpTickMs >= IP_REFRESH_MS) {
+                lastIpTickMs = ipTickNow
+                if (gen == generation) {
+                    scope.launch { refreshExitIp(gen, 0, useSocks = false) }
+                }
+            }
             tick++
             delay(1_000)
         }
@@ -712,6 +755,8 @@ class ProxyService : VpnService() {
             // Явный выбор пользователя в «Прокси для приложений»: ключ появляется только по его действию.
             perAppMode = ds.loadPerAppMode(),
             perAppList = ds.loadPerAppList(),
+            perAppVpnList = ds.loadPerAppVpnList(),
+            perAppDirectList = ds.loadPerAppDirectList(),
             socksAuth = ds.loadSocksAuth(),
             socksUser = ds.loadSocksUser(),
             socksPass = ds.loadSocksPass(),
@@ -732,11 +777,25 @@ class ProxyService : VpnService() {
     }
 
     /** Маршруты и per-app правила VpnService.Builder: настройки приложения, затем параметры подписки. */
-    private fun applyTunParams(builder: Builder, provider: Provider?, settings: XraySettings) {
-        // Себя из per-app списка убираем: в allowlist это даёт петлю, в bypass — дубль с addDisallowedApplication ниже.
-        val safeSettings = if (packageName in settings.perAppList) {
+    private fun applyTunParams(
+        builder: Builder,
+        provider: Provider?,
+        settings: XraySettings,
+        awgEndpointPrefixes: List<IpPrefix> = emptyList()
+    ) {
+        // Для AmneziaWG приложение остаётся в VPN, чтобы замер внешнего IP шёл через туннель.
+        // Возможную петлю снимаем исключением маршрута до endpoint движка (API 33+).
+        val awgIncludeSelf = awgEndpointPrefixes.isNotEmpty()
+        // Себя из per-app списков убираем: в allowlist это даёт петлю, в bypass — дубль с addDisallowedApplication ниже.
+        val removeSelf = packageName in settings.perAppList ||
+            packageName in settings.perAppVpnList || packageName in settings.perAppDirectList
+        val safeSettings = if (removeSelf) {
             AppLog.w(TAG, "[PERAPP] пакет приложения $packageName убран из списка (петля/дубль)")
-            settings.copy(perAppList = settings.perAppList - packageName)
+            settings.copy(
+                perAppList = settings.perAppList - packageName,
+                perAppVpnList = settings.perAppVpnList - packageName,
+                perAppDirectList = settings.perAppDirectList - packageName
+            )
         } else {
             settings
         }
@@ -744,24 +803,37 @@ class ProxyService : VpnService() {
         // даже когда пользователь выбрал свой режим между обновлениями.
         val providerPerApp = provider != null && provider.isParamEnabled(Managed.PER_APP_MODE)
         val settingsAllowList = !providerPerApp &&
-            safeSettings.perAppMode.trim().lowercase() == "on" &&
-            safeSettings.perAppList.isNotEmpty()
+            safeSettings.perAppVpnList.isNotEmpty()
         // себя из VPN исключаем всегда (иначе петля: xray -> tun -> xray), кроме allowlist-режима:
         // приложение в белый список не входит и ходит напрямую.
-        if (!settingsAllowList) {
+        if (!settingsAllowList && !awgIncludeSelf) {
             try {
                 builder.addDisallowedApplication(packageName)
                 AppLog.d(TAG, "[PARAM] $packageName исключён из VPN (нет петли)")
             } catch (e: Exception) {
                 AppLog.w(TAG, "[PARAM] addDisallowedApplication($packageName) не удался: ${e.message}", e)
             }
+        } else if (awgIncludeSelf) {
+            AppLog.i(TAG, "[AWG] приложение включено в VPN для замера IP, endpoint будет исключён из маршрутов")
         } else {
             AppLog.d(TAG, "[PERAPP] allowlist: $packageName не исключаю — не в списке, идёт напрямую")
         }
         if (providerPerApp) {
-            applyPerApp(builder, provider)
+            applyPerApp(builder, provider, awgIncludeSelf)
         } else {
-            applySettingsPerApp(builder, safeSettings)
+            applySettingsPerApp(builder, safeSettings, awgIncludeSelf)
+        }
+        if (awgIncludeSelf) {
+            var excluded = 0
+            awgEndpointPrefixes.forEach { prefix ->
+                try {
+                    builder.excludeRoute(prefix)
+                    excluded++
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "[AWG] excludeRoute(endpoint $prefix) ошибка", e)
+                }
+            }
+            AppLog.i(TAG, "[AWG] endpoint исключён из VPN-маршрутов: $excluded из ${awgEndpointPrefixes.size}")
         }
         if (settings.lan) applyLan(builder)
         if (provider == null) {
@@ -818,7 +890,7 @@ class ProxyService : VpnService() {
     /**
      * per-app-proxy-mode: on — allowlist, bypass/off — denylist; per-app-proxy-list-invert меняет местами.
      */
-    private fun applyPerApp(builder: Builder, provider: Provider?) {
+    private fun applyPerApp(builder: Builder, provider: Provider?, includeSelfForAwg: Boolean = false) {
         if (provider == null || !provider.isParamEnabled(Managed.PER_APP_MODE)) return
         val rawMode = provider.param(Managed.PER_APP_MODE) ?: return
         val mode = rawMode.trim().lowercase()
@@ -836,7 +908,9 @@ class ProxyService : VpnService() {
             .split(',')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-        val installed = packages.filter { isPackageInstalled(it) }
+        val installed = packages.filter {
+            isPackageInstalled(it) && !(includeSelfForAwg && it == packageName)
+        }
         if (installed.size != packages.size) {
             AppLog.w(TAG, "[PARAM] per-app: ${packages.size - installed.size} пакетов не установлены и пропущены")
         }
@@ -847,6 +921,13 @@ class ProxyService : VpnService() {
                 AppLog.e(TAG, "[PARAM] per-app: не удалось применить '$pkg'", e)
             }
         }
+        if (allow && includeSelfForAwg) {
+            try {
+                builder.addAllowedApplication(packageName)
+            } catch (e: Exception) {
+                AppLog.e(TAG, "[AWG] не удалось добавить приложение в allowlist для замера IP", e)
+            }
+        }
         AppLog.i(
             TAG,
             "[PARAM] per-app ${if (allow) "allow" else "bypass"}: ${installed.size} приложений" +
@@ -855,21 +936,23 @@ class ProxyService : VpnService() {
     }
 
     /**
-     * per-app из настроек: on — allowlist, bypass — denylist.
+     * per-app из настроек: отдельные списки «через VPN» (allowlist) и «напрямую» (denylist).
+     * Если список «через VPN» не пуст, через VPN идут только его приложения; «напрямую» — для остальных.
      * Применяется, только если подписка не передала свой per-app-proxy-mode.
      */
-    private fun applySettingsPerApp(builder: Builder, settings: XraySettings) {
-        val mode = settings.perAppMode.trim().lowercase()
-        if (mode != "on" && mode != "bypass") {
-            AppLog.d(TAG, "[PERAPP] выключен (mode='${settings.perAppMode}')")
+    private fun applySettingsPerApp(
+        builder: Builder,
+        settings: XraySettings,
+        includeSelfForAwg: Boolean = false
+    ) {
+        val vpnList = settings.perAppVpnList
+        val directList = settings.perAppDirectList
+        if (vpnList.isEmpty() && directList.isEmpty()) {
+            AppLog.d(TAG, "[PERAPP] выключен (оба списка пусты)")
             return
         }
-        val allow = mode == "on"
-        val packages = settings.perAppList
-        if (packages.isEmpty()) {
-            AppLog.w(TAG, "[PERAPP] mode=$mode, но список приложений пуст — правило не применяю")
-            return
-        }
+        val allow = vpnList.isNotEmpty()
+        val packages = if (allow) vpnList else directList
         val installed = packages.filter { isPackageInstalled(it) }
         if (installed.size != packages.size) {
             AppLog.w(TAG, "[PERAPP] ${packages.size - installed.size} пакетов не установлены и пропущены")
@@ -881,7 +964,31 @@ class ProxyService : VpnService() {
                 AppLog.e(TAG, "[PERAPP] не удалось применить '$pkg'", e)
             }
         }
-        AppLog.i(TAG, "[PERAPP] ${if (allow) "allow" else "bypass"}: ${installed.size} приложений")
+        if (allow && includeSelfForAwg) {
+            try {
+                builder.addAllowedApplication(packageName)
+            } catch (e: Exception) {
+                AppLog.e(TAG, "[AWG] не удалось добавить приложение в allowlist для замера IP", e)
+            }
+        }
+        AppLog.i(
+            TAG,
+            "[PERAPP] ${if (allow) "через VPN (allowlist)" else "напрямую (bypass)"}: ${installed.size} приложений; " +
+                "через VPN=${vpnList.size}, напрямую=${directList.size}"
+        )
+    }
+
+    /** IP-адреса endpoint AmneziaWG для excludeRoute: трафик движка к серверу должен идти мимо VPN. */
+    private fun resolveAwgEndpointPrefixes(host: String): List<IpPrefix> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || host.isBlank()) return emptyList()
+        return runCatching {
+            InetAddress.getAllByName(host).mapNotNull { addr ->
+                val prefix = if (addr.address.size == 4) 32 else 128
+                runCatching { IpPrefix(addr, prefix) }.getOrNull()
+            }.distinct()
+        }.onFailure {
+            AppLog.w(TAG, "[AWG] не удалось определить IP endpoint '$host': ${it.message}")
+        }.getOrDefault(emptyList())
     }
 
     /** LAN из настроек: IPv4-only семейство + allowBypass (локальная сеть не блокируется). */
@@ -1084,6 +1191,7 @@ class ProxyService : VpnService() {
         AppLog.d(TAG, "[SERVICE] releaseTunnel: tunnelStarted=$tunnelStarted, tun=${tun?.fd}, awg=$awgActive")
         if (awgActive) {
             try {
+                AppLog.i(TAG, "[AWG] отключение: тип=${activeConnectionLabel ?: "AmneziaWG"}, причина=releaseTunnel")
                 Awg.stop()
                 AppLog.d(TAG, "[SERVICE] releaseTunnel: движок AmneziaWG остановлен")
             } catch (e: Exception) {
@@ -1113,6 +1221,7 @@ class ProxyService : VpnService() {
             AppLog.e(TAG, "[SERVICE] releaseTunnel: ошибка закрытия tun", e)
         }
         tun = null
+        activeConnectionLabel = null
         AppLog.d(TAG, "[SERVICE] releaseTunnel: ресурсы освобождены")
     }
 
@@ -1213,13 +1322,13 @@ class ProxyService : VpnService() {
     }
 
     /** Внешний IP берём через туннель: сразу после подключения и дальше раз в 5 минут. */
-    private fun refreshExitIp(gen: Int, socksPort: Int) {
+    private fun refreshExitIp(gen: Int, socksPort: Int, useSocks: Boolean = true) {
         val now = System.currentTimeMillis()
         if (exitIp != null && now - exitIpAtMs < IP_REFRESH_MS) return
         if (exitIpRefreshing) return
         exitIpRefreshing = true
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+            val proxy = if (useSocks) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)) else null
             var lastError: Throwable? = null
             try {
                 // Только через SOCKS: TUN не перехватывает трафик самого VPN-приложения,
@@ -1228,7 +1337,8 @@ class ProxyService : VpnService() {
                     if (gen != generation) return@launch
                     var connection: HttpURLConnection? = null
                     try {
-                        val conn = URL(url).openConnection(proxy) as? HttpURLConnection
+                        val conn = (if (proxy != null) URL(url).openConnection(proxy) else URL(url).openConnection())
+                            as? HttpURLConnection
                             ?: throw IllegalStateException("URL не HTTP(S)")
                         connection = conn
                         conn.requestMethod = "GET"
@@ -1284,9 +1394,10 @@ class ProxyService : VpnService() {
     }
 
     private fun connectionLabel(): String {
-        val id = RuntimeStatus.serverId.value ?: return getString(R.string.notification_none)
+        activeConnectionLabel?.let { return it }
+        val id = RuntimeStatus.serverId.value ?: return "VPN"
         val group = id.substringAfter('|', "")
-        return group.ifBlank { id.removePrefix("group:").take(12) }
+        return group.ifBlank { "VPN" }
     }
 
     private fun trafficText(): String {
@@ -1393,6 +1504,3 @@ class ProxyService : VpnService() {
         )
     }
 }
-
-
-

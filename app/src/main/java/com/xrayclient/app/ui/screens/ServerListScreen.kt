@@ -82,6 +82,7 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.xrayclient.app.R
 import com.xrayclient.app.BuildConfig
+import com.xrayclient.app.core.AwgConfig
 import com.xrayclient.app.core.ConnState
 import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.ui.tv.LocalTvMode
@@ -135,6 +136,7 @@ private var startupPingDone = false
 /** Бюджеты пинга: одна группа и весь список целиком. */
 private const val PING_BUDGET_MS = 2_800L
 private const val PING_RETRY_MS = 1_500L
+private const val PING_FALLBACK_TIMEOUT_MS = 2_500L
 private const val PING_SERIAL_BUDGET_MS = 9_000L
 private const val PING_MEASURE_GUARD_MS = 6_000L
 private const val TAP_WINDOW_MS = 400L
@@ -164,6 +166,48 @@ private suspend fun bestOf(attempts: Int, block: suspend () -> Long?): Long? {
         if (ms != null && (best == null || ms < best!!)) best = ms
     }
     return best
+}
+
+/**
+ * TCP-добор для группы: сначала первый узел (как раньше), если он недоступен —
+ * проверяем остальные узлы параллельно и берём минимальную задержку.
+ */
+private suspend fun tcpGroupLatency(nodes: List<Server>): Long? {
+    val candidates = nodes.distinctBy { it.address to it.port }
+    if (candidates.isEmpty()) return null
+    val timeout = PING_FALLBACK_TIMEOUT_MS.toInt()
+    val first = candidates.first()
+    NetPing.tcpLatency(first.address, first.port, timeoutMs = timeout)?.let { return it }
+    if (candidates.size == 1) return null
+    return coroutineScope {
+        candidates.drop(1).map { node ->
+            async(Dispatchers.IO) {
+                NetPing.tcpLatency(node.address, node.port, timeoutMs = timeout)
+            }
+        }.awaitAll().filterNotNull().minOrNull()
+    }
+}
+
+/** Пинг AmneziaWG/Wireguard: ICMP до endpoint, запасной вариант — TCP-connect. */
+private suspend fun awgLatency(node: Server, timeoutSec: Int): Long? =
+    icmpLatency(node.address, timeoutSec)
+        ?: NetPing.tcpLatency(
+            node.address,
+            node.port,
+            timeoutMs = PING_FALLBACK_TIMEOUT_MS.toInt()
+        )
+
+/** Группа AmneziaWG/Wireguard: сначала первый узел, затем остальные параллельно. */
+private suspend fun awgGroupLatency(nodes: List<Server>, timeoutSec: Int): Long? {
+    val candidates = nodes.distinctBy { it.address to it.port }
+    if (candidates.isEmpty()) return null
+    awgLatency(candidates.first(), timeoutSec)?.let { return it }
+    if (candidates.size == 1) return null
+    return coroutineScope {
+        candidates.drop(1).map { node ->
+            async(Dispatchers.IO) { awgLatency(node, timeoutSec) }
+        }.awaitAll().filterNotNull().minOrNull()
+    }
 }
 
 /** Цель подключения с главного экрана: узел или группа (балансировщик подписки). */
@@ -211,6 +255,7 @@ fun ServerListScreen(
     var isChangingUrl by remember { mutableStateOf(false) }
 
     var deleteProviderTarget by remember { mutableStateOf<Provider?>(null) }
+    var renameProviderTarget by remember { mutableStateOf<Provider?>(null) }
     var pendingConnect by remember { mutableStateOf<ConnectTarget?>(null) }
 
     // Как мерить пинг: null — пользователь тип не выбирал (действует подписка или дефолт).
@@ -559,6 +604,14 @@ fun ServerListScreen(
                 null
             } else {
                 val provider = meta.toProvider(url, previous)
+                    .let { p ->
+                        // Ключ AmneziaVPN vpn:// не даёт заголовка — не показываем base64 вместо имени.
+                        if (p.title.isBlank() && url.trim().startsWith("vpn://", ignoreCase = true)) {
+                            val label = parsed.firstOrNull { it.protocol == Protocol.AmneziaWG }
+                                ?.let { awgConnectionLabel(it) } ?: "AmneziaWG"
+                            p.copy(title = label)
+                        } else p
+                    }
                     .copy(backupUrls = (meta.backupUrls + backupUrls).distinct())
                 val savedId = dataStoreManager.upsertProvider(provider)
                 dataStoreManager.replaceProviderServers(
@@ -630,11 +683,11 @@ fun ServerListScreen(
             val count = applySubscription(url, null, backupUrls)
             isAddingProvider = false
             if (count == null) {
-                addProviderError = context.getString(R.string.provider_refresh_failed)
+                addProviderError = context.getString(R.string.provider_add_failed)
             } else {
                 showAddProvider = false
                 reload()
-                toast(context.getString(R.string.provider_refreshed, count))
+                toast(context.getString(R.string.provider_added))
             }
         }
     }
@@ -673,11 +726,11 @@ fun ServerListScreen(
                     AppLog.i(TAG, "[UI] импорт «$title»: providerId=$savedId, узлов=${parsed.size}")
                     showAddProvider = false
                     reload()
-                    toast(context.getString(R.string.provider_refreshed, parsed.size))
+                    toast(context.getString(R.string.provider_added))
                 }
             } catch (e: Exception) {
                 AppLog.e(TAG, "[UI] ошибка импорта «$title»", e)
-                addProviderError = context.getString(R.string.provider_refresh_failed)
+                addProviderError = context.getString(R.string.provider_add_failed)
             } finally {
                 isAddingProvider = false
             }
@@ -787,7 +840,10 @@ fun ServerListScreen(
             SettingsMerge.subscriptionAutoUpdateMinutes(providers)
         )
         if (interval <= 0) return@LaunchedEffect
-        val targets = providers.filter { SettingsMerge.providerAutoUpdates(it) && it.url.isNotBlank() }
+        val targets = providers.filter {
+            SettingsMerge.providerAutoUpdates(it) && it.url.isNotBlank() &&
+                !it.url.trim().startsWith("vpn://", ignoreCase = true)
+        }
         if (targets.isEmpty()) return@LaunchedEffect
         val userMinutes = userAutoUpdateMinutes
         val userSet = userMinutes != null && userMinutes > 0
@@ -797,7 +853,9 @@ fun ServerListScreen(
             while (true) {
                 delay(interval * 60_000L)
                 targets.forEach { provider ->
-                    if (provider.url.isNotBlank() && SettingsMerge.providerAutoUpdates(provider)) {
+                    if (provider.url.isNotBlank() && SettingsMerge.providerAutoUpdates(provider) &&
+                        !provider.url.trim().startsWith("vpn://", ignoreCase = true)
+                    ) {
                         AppLog.i(TAG, "[AUTO] обновляю провайдера ${provider.id}")
                         refreshingProviders = refreshingProviders + provider.id
                         try {
@@ -861,6 +919,7 @@ fun ServerListScreen(
                 changeUrlError = null
                 changeUrlTarget = provider
             }
+            ProviderMenuAction.RENAME -> renameProviderTarget = provider
             ProviderMenuAction.REFRESH -> refreshProvider(provider)
             ProviderMenuAction.PIN -> togglePin(provider)
             ProviderMenuAction.MOVE_UP -> moveProvider(provider, -1)
@@ -909,7 +968,9 @@ fun ServerListScreen(
             pingingProviders = pingingProviders + provider.id
             try {
                 val results = java.util.concurrent.ConcurrentHashMap<String, Long>()
-                suspend fun measure(group: String, server: Server, socksPort: Int = 10809): Long? = when (method) {
+                suspend fun measure(group: String, server: Server, socksPort: Int = 10809): Long? {
+                    if (server.protocol == Protocol.AmneziaWG) return awgLatency(server, timeoutSeconds)
+                    return when (method) {
                     "icmp" -> icmpLatency(server.address, timeoutSeconds)
                     "tunnel" -> bestOf(attempts) {
                         NetPing.tcpLatency(
@@ -957,6 +1018,7 @@ fun ServerListScreen(
                             measured
                         }
                     }
+                    }
                 }
                 // Ядро меряет через один общий инстанс и не терпит параллельных вызовов.
                 // Меряем по очереди, показывая цифры по мере готовности; если ядро подвисло
@@ -979,9 +1041,10 @@ fun ServerListScreen(
                     coroutineScope {
                         missing.map { (group, groupNodes) ->
                             async(Dispatchers.IO) {
-                                val node = groupNodes.first()
-                                val tcp = withTimeoutOrNull(PING_RETRY_MS) {
-                                    NetPing.tcpLatency(node.address, node.port, timeoutMs = timeoutMs)
+                                val tcp = if (groupNodes.any { it.protocol == Protocol.AmneziaWG }) {
+                                    awgGroupLatency(groupNodes, timeoutSeconds)
+                                } else {
+                                    tcpGroupLatency(groupNodes)
                                 }
                                 XrayServiceManager.groupKey(provider.id, group) to tcp
                             }
@@ -1078,17 +1141,17 @@ fun ServerListScreen(
                 listOfNotNull(
                     srv?.name?.takeIf { it.isNotBlank() },
                     ping?.let { "$it мс" },
-                    provider?.let { providerDisplayTitle(it, manualTitle) }
-                ).joinToString(" · ")
+                    provider?.let { providerDisplayTitle(it, manualTitle, servers) }
+                ).distinct().joinToString(" · ")
             }
             is ConnectTarget.Group -> {
                 val provider = providers.firstOrNull { it.id == target.providerId }
                     ?: providerCards.firstOrNull { it.id == target.providerId }
                 listOfNotNull(
                     target.group.takeIf { it.isNotBlank() }
-                        ?: provider?.let { providerDisplayTitle(it, manualTitle) },
+                        ?: provider?.let { providerDisplayTitle(it, manualTitle, servers) },
                     pings[XrayServiceManager.groupKey(target.providerId, target.group)]?.let { "$it мс" },
-                    provider?.let { providerDisplayTitle(it, manualTitle) }
+                    provider?.let { providerDisplayTitle(it, manualTitle, servers) }
                 ).distinct().joinToString(" · ")
             }
             null -> ""
@@ -1345,7 +1408,8 @@ fun ServerListScreen(
             onConfirm = { target, backup -> addProvider(target, backup) },
             onScanQr = { navController.navigate("qr-scanner") },
             onPickFile = {
-                filePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
+                // .conf/.vpn часто приходят как application/octet-stream или без MIME — не фильтруем.
+                filePicker.launch(arrayOf("*/*"))
             }
         )
     }
@@ -1364,6 +1428,47 @@ fun ServerListScreen(
                 }
             },
             onConfirm = { url, backup -> changeProviderUrl(target, url, backup) }
+        )
+    }
+
+    renameProviderTarget?.let { target ->
+        val manualTitle = stringResource(R.string.group_manual)
+        val targetNodes = nodesByProvider[target.id].orEmpty()
+        val initialTitle = providerDisplayTitle(target, manualTitle, targetNodes)
+        var newTitle by remember(target.id) { mutableStateOf(initialTitle) }
+        AlertDialog(
+            onDismissRequest = { renameProviderTarget = null },
+            title = { Text(stringResource(R.string.provider_menu_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    label = { Text(stringResource(R.string.provider_name_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newTitle.isNotBlank(),
+                    onClick = {
+                        val trimmed = newTitle.trim()
+                        renameProviderTarget = null
+                        scope.launch {
+                            dataStoreManager.upsertProvider(target.copy(title = trimmed))
+                            AppLog.i(TAG, "[UI] переименование подключения ${target.id}: '$trimmed'")
+                            reload()
+                        }
+                    }
+                ) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameProviderTarget = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
     }
 
@@ -1415,15 +1520,27 @@ fun ServerListScreen(
                 showShareBottomSheet = false
                 shareTargetProvider = null
                 if (target != null) {
-                    navController.currentBackStackEntry?.savedStateHandle?.set("qr_share_url", target.url)
-                    navController.navigate("qr-scanner")
+                    val payload = shareableSubscription(target, servers.filter { it.providerId == target.id })
+                    if (payload.isBlank()) {
+                        toast(context.getString(R.string.share_error_generic))
+                    } else {
+                        navController.currentBackStackEntry?.savedStateHandle?.set("qr_share_url", payload)
+                        navController.navigate("qr-scanner")
+                    }
                 }
             },
             onShareByJson = {
                 val target = shareTargetProvider
                 showShareBottomSheet = false
                 shareTargetProvider = null
-                if (target != null) shareSubscriptionByJson(target.url)
+                if (target != null) {
+                    val payload = shareableSubscription(target, servers.filter { it.providerId == target.id })
+                    if (payload.isBlank()) {
+                        toast(context.getString(R.string.share_error_generic))
+                    } else {
+                        shareSubscriptionByJson(payload)
+                    }
+                }
             }
         )
     }
@@ -1508,6 +1625,7 @@ private fun EmptyProviders(onAdd: () -> Unit) {
 
 private enum class ProviderMenuAction {
     CHANGE_URL,
+    RENAME,
     REFRESH,
     PIN,
     MOVE_UP,
@@ -1577,9 +1695,8 @@ private fun ProviderCard(
         )
     )
 
-    val headerTitle = provider.title.ifBlank {
-        provider.url.substringAfter("://", provider.url).substringBefore('/').ifBlank { manualTitle }
-    }
+    val headerTitle = providerDisplayTitle(provider, manualTitle, nodes)
+    val awgProvider = isAmneziaProvider(provider, nodes)
 
     jsonText?.let { config ->
         JsonConfigDialog(
@@ -1617,6 +1734,15 @@ private fun ProviderCard(
             } else {
                 stringResource(R.string.provider_update_line, stringResource(R.string.provider_update_manual))
             }
+            // Amnezia/Wireguard из файла/QR/ключа не обновляется: показываем дату добавления без периода.
+            val metaText = if (awgProvider) {
+                stringResource(
+                    R.string.provider_added_at,
+                    if (provider.updatedAt > 0) formatDateTime(provider.updatedAt) else "—"
+                )
+            } else {
+                "$updatedText В· $updateText"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1644,7 +1770,7 @@ private fun ProviderCard(
                     )
                     if (!isLocal) {
                         Text(
-                            text = "$updatedText В· $updateText",
+                            text = metaText,
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 9.sp,
                             color = scheme.onSurfaceVariant,
@@ -1665,9 +1791,11 @@ private fun ProviderCard(
                 if (!isLocal) {
                     ProviderHeaderActions(
                         provider = provider,
-                        showRefresh = devForceUpdateButton ||
-                            !provider.featureTransmitted(Features.UPDATE_BUTTON) ||
-                            provider.isFeatureEnabled(Features.UPDATE_BUTTON),
+                        showRefresh = !awgProvider && (
+                            devForceUpdateButton ||
+                                !provider.featureTransmitted(Features.UPDATE_BUTTON) ||
+                                provider.isFeatureEnabled(Features.UPDATE_BUTTON)
+                            ),
                         isPinging = isPinging,
                         isRefreshing = isRefreshing,
                         onPing = onPing,
@@ -1679,6 +1807,9 @@ private fun ProviderCard(
                     ProviderMenu(
                         expanded = menuExpanded,
                         provider = provider,
+                        canRename = awgProvider,
+                        showRefresh = !awgProvider,
+                        canShare = shareableSubscription(provider, nodes).isNotBlank(),
                         canMoveUp = canMoveUp,
                         canMoveDown = canMoveDown,
                         pinLocked = pinLocked,
@@ -1843,15 +1974,20 @@ private fun ProviderCard(
                 } else {
                     groups.forEach { (rawGroup, groupNodes) ->
                         val groupKey = XrayServiceManager.groupKey(provider.id, rawGroup)
+                        val awgNode = groupNodes.firstOrNull { it.protocol == Protocol.AmneziaWG }
                         ProviderGroupRow(
                             title = if (isLocal) {
                                 MANUAL_GROUP_TITLE
+                            } else if (awgNode != null) {
+                                awgConnectionLabel(awgNode)
                             } else {
-                                rawGroup.ifBlank { provider.title.ifBlank { manualTitle } }
+                                rawGroup.ifBlank { providerDisplayTitle(provider, manualTitle, nodes) }
                             },
-                            description = groupNodes.firstOrNull { it.groupDescription.isNotBlank() }
-                                ?.groupDescription
-                                ?: groupNodes.firstOrNull()?.let { protocolSummary(it) }.orEmpty(),
+                            description = if (awgNode != null) "" else {
+                                groupNodes.firstOrNull { it.groupDescription.isNotBlank() }
+                                    ?.groupDescription
+                                    ?: groupNodes.firstOrNull()?.let { protocolSummary(it) }.orEmpty()
+                            },
                             pingMs = pings[groupKey],
                             hasPing = pings.containsKey(groupKey),
                             pingHost = groupNodes.firstOrNull()?.address,
@@ -1979,6 +2115,9 @@ private fun ProviderHeaderActions(
 private fun ProviderMenu(
     expanded: Boolean,
     provider: Provider,
+    canRename: Boolean = false,
+    showRefresh: Boolean = true,
+    canShare: Boolean = provider.url.isNotBlank(),
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     pinLocked: Boolean = false,
@@ -2000,15 +2139,27 @@ private fun ProviderMenu(
                 }
             )
         }
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.provider_menu_refresh)) },
-            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
-            enabled = provider.url.isNotBlank(),
-            onClick = {
-                onDismiss()
-                onAction(ProviderMenuAction.REFRESH)
-            }
-        )
+        if (canRename) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.provider_menu_rename)) },
+                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onAction(ProviderMenuAction.RENAME)
+                }
+            )
+        }
+        if (showRefresh) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.provider_menu_refresh)) },
+                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                enabled = provider.url.isNotBlank(),
+                onClick = {
+                    onDismiss()
+                    onAction(ProviderMenuAction.REFRESH)
+                }
+            )
+        }
         DropdownMenuItem(
             text = {
                 Text(
@@ -2055,7 +2206,7 @@ private fun ProviderMenu(
         DropdownMenuItem(
             text = { Text(stringResource(R.string.share_subscription)) },
             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-            enabled = provider.url.isNotBlank(),
+            enabled = canShare,
             onClick = {
                 onDismiss()
                 onAction(ProviderMenuAction.SHARE)
@@ -2367,7 +2518,8 @@ private fun ProviderUrlDialog(
                                     }
                                     val link = text?.takeIf {
                                         it.startsWith("http://", ignoreCase = true) ||
-                                            it.startsWith("https://", ignoreCase = true)
+                                            it.startsWith("https://", ignoreCase = true) ||
+                                            it.startsWith("vpn://", ignoreCase = true)
                                     }
                                     if (link != null) {
                                         localError = null
@@ -2444,13 +2596,44 @@ private fun ProviderUrlDialog(
  * JSON конфига группы для просмотра: берём конфиг панели (с балансировщиком),
  * иначе собираем из узлов группы. Форматируем для читаемости.
  */
+private fun awgConnectionLabel(server: Server): String {
+    val cfg = AwgConfig.parse(server.awgConfig)
+    val hasObfuscation = cfg?.obfuscation?.isNotEmpty() == true ||
+        Regex("(?im)^\\s*(jc|jmin|jmax|s1|s2|s3|s4|h1|h2|h3|h4|i1|i2|i3|i4|i5)\\s*=")
+            .containsMatchIn(server.awgConfig)
+    return if (hasObfuscation) "AmneziaWG" else "Wireguard"
+}
+
+private fun isAmneziaProvider(provider: Provider, nodes: List<Server>): Boolean =
+    provider.url.trim().startsWith("vpn://", ignoreCase = true) ||
+        nodes.any { it.protocol == Protocol.AmneziaWG }
+
+/** Значение для «Поделиться»: ссылка подписки или AWG-конфиг, если ссылки нет. */
+private fun shareableSubscription(provider: Provider, nodes: List<Server>): String {
+    val url = provider.url.trim()
+    if (url.isNotBlank()) return url
+    return nodes.filter { it.protocol == Protocol.AmneziaWG && it.awgConfig.isNotBlank() }
+        .map { it.awgConfig.trim() }
+        .distinct()
+        .joinToString("\n\n")
+}
+
+private fun awgTypeForProvider(provider: Provider, nodes: List<Server>): String {
+    val awgNode = nodes.firstOrNull { it.providerId == provider.id && it.protocol == Protocol.AmneziaWG }
+        ?: nodes.firstOrNull { it.protocol == Protocol.AmneziaWG }
+    return awgNode?.let { awgConnectionLabel(it) } ?: "AmneziaWG"
+}
+
 /** Вторая строка группы, когда подписка не прислала description: «vless / hysteria / tls / JSON». */
-private fun protocolSummary(server: Server): String = buildList {
-    add(server.protocol.name.lowercase())
-    if (server.network.isNotBlank()) add(server.network.replaceFirstChar { it.uppercase() })
-    if (server.tls.isNotBlank() && server.tls != "none") add(server.tls)
-    if (server.streamJson.isNotBlank()) add("JSON")
-}.joinToString(" / ")
+private fun protocolSummary(server: Server): String {
+    if (server.protocol == Protocol.AmneziaWG) return awgConnectionLabel(server)
+    return buildList {
+        add(server.protocol.name.lowercase())
+        if (server.network.isNotBlank()) add(server.network.replaceFirstChar { it.uppercase() })
+        if (server.tls.isNotBlank() && server.tls != "none") add(server.tls)
+        if (server.streamJson.isNotBlank()) add("JSON")
+    }.joinToString(" / ")
+}
 
 private fun groupConfigText(provider: Provider, group: String, nodes: List<Server>): String {
     // AmneziaWG: в конфиг ядра не превращается, показываем исходный .conf узла.
@@ -2604,6 +2787,9 @@ private fun formatBytes(bytes: Long): String {
 private fun formatTime(millis: Long): String =
     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
 
+private fun formatDateTime(millis: Long): String =
+    SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(millis))
+
 /** Период автообновления для шапки: «1 ч», «30 мин», «2 ч 30 мин». */
 private fun formatInterval(minutes: Int): String {
     if (minutes < 60) return "$minutes мин"
@@ -2711,11 +2897,13 @@ private fun ShareOptionItem(
     }
 }
 
-private fun providerDisplayTitle(provider: Provider, manualTitle: String): String {
+private fun providerDisplayTitle(provider: Provider, manualTitle: String, nodes: List<Server> = emptyList()): String {
     if (provider.id == LOCAL_PROVIDER_ID) return manualTitle
-    return provider.title.ifBlank {
-        provider.url.substringAfter("://", provider.url).substringBefore('/').ifBlank { manualTitle }
-    }
+    val isVpnKey = provider.url.trim().startsWith("vpn://", ignoreCase = true)
+    val rawTitle = provider.title.trim()
+    if (rawTitle.isNotBlank()) return rawTitle
+    if (isVpnKey) return awgTypeForProvider(provider, nodes)
+    return provider.url.substringAfter("://", provider.url).substringBefore('/').ifBlank { manualTitle }
 }
 
 private fun tvGroupAvatar(title: String): String {
@@ -3575,9 +3763,16 @@ private fun TvProviderColumn(
             verticalArrangement = Arrangement.spacedBy(d(9f))
         ) {
             items(providerCards, key = { it.id }) { provider ->
-                // Кол-во узлов в колонке провайдеров не показываем — только время обновления.
+                val providerNodes = nodesByProvider[provider.id].orEmpty()
+                val awgProvider = isAmneziaProvider(provider, providerNodes)
+                // Кол-во узлов в колонке провайдеров не показываем — только время обновления/добавления.
                 val meta = if (provider.id == LOCAL_PROVIDER_ID) {
                     ""
+                } else if (awgProvider) {
+                    stringResource(
+                        R.string.provider_added_at,
+                        if (provider.updatedAt > 0) formatDateTime(provider.updatedAt) else "—"
+                    )
                 } else if (provider.updatedAt > 0) {
                     stringResource(R.string.tv_provider_updated, formatTime(provider.updatedAt))
                 } else {
@@ -3585,7 +3780,7 @@ private fun TvProviderColumn(
                 }
                 TvProviderRow(
                     scale = scale,
-                    title = providerDisplayTitle(provider, manualTitle),
+                    title = providerDisplayTitle(provider, manualTitle, providerNodes),
                     meta = meta,
                     isSelected = provider.id == selectedProvider?.id,
                     isPinging = provider.id in pingingProviders,
@@ -3855,9 +4050,13 @@ private fun TvServerColumn(
         }.orEmpty()
 
         if (menuOpen) {
+            val awgProvider = isAmneziaProvider(provider, nodes)
             ProviderMenu(
                 expanded = true,
                 provider = provider,
+                canRename = awgProvider,
+                showRefresh = !awgProvider,
+                canShare = shareableSubscription(provider, nodes).isNotBlank(),
                 canMoveUp = realIndex > 0,
                 canMoveDown = realIndex in 0 until providers.lastIndex,
                 pinLocked = pinLocked,
@@ -3927,13 +4126,18 @@ private fun TvServerColumn(
             items(groups, key = { it.first }) { (rawGroup, groupNodes) ->
                 val groupKey = groupKeyOf(rawGroup)
                 val targetKey = targetKeyOf(rawGroup, groupNodes)
+                val awgNode = groupNodes.firstOrNull { it.protocol == Protocol.AmneziaWG }
                 val title = if (provider.id == LOCAL_PROVIDER_ID) {
                     MANUAL_GROUP_TITLE
+                } else if (awgNode != null) {
+                    awgConnectionLabel(awgNode)
                 } else {
-                    rawGroup.ifBlank { providerDisplayTitle(provider, manualTitle) }
+                    rawGroup.ifBlank { providerDisplayTitle(provider, manualTitle, nodes) }
                 }
-                val description = groupNodes.firstOrNull { it.groupDescription.isNotBlank() }?.groupDescription
-                    ?: groupNodes.firstOrNull()?.let { protocolSummary(it) }.orEmpty()
+                val description = if (awgNode != null) "" else {
+                    groupNodes.firstOrNull { it.groupDescription.isNotBlank() }?.groupDescription
+                        ?: groupNodes.firstOrNull()?.let { protocolSummary(it) }.orEmpty()
+                }
                 val subtitle = description.ifBlank {
                     stringResource(R.string.tv_group_nodes, groupNodes.size)
                 }

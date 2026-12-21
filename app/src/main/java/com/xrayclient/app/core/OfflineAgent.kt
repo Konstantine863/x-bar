@@ -9,10 +9,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
 /**
  * Локальная LLM для офлайн-режима: список моделей, выбор и скачивание.
@@ -36,7 +43,11 @@ data class AiModel(
     /** Сколько места нужно освободить под файл модели, МБ. */
     val freeMb: Int = sizeMb + 200,
     /** Что будет, если телефон слабее требований. */
-    val risk: String = ""
+    val risk: String = "",
+    /** API-ключ для скачивания модели (заголовок Authorization). */
+    val apiKey: String = "",
+    /** Модель добавлена пользователем вручную по URL. */
+    val custom: Boolean = false
 )
 
 object OfflineAgent {
@@ -45,6 +56,7 @@ object OfflineAgent {
     private const val MIN_MODEL_BYTES = 50L * 1024 * 1024
     private const val BUFFER_BYTES = 64 * 1024
     private const val TIMEOUT_MS = 30_000
+    private const val CUSTOM_FILE = "custom_models.json"
 
     /**
      * Модели GGUF, проверенные с llama.cpp; каждая качается одним файлом.
@@ -167,21 +179,89 @@ object OfflineAgent {
         )
     )
 
-    fun modelById(id: String): AiModel = MODELS.firstOrNull { it.id == id } ?: MODELS[1]
-
     private fun dir(context: Context): File =
         File(context.applicationContext.filesDir, "assistant").apply { mkdirs() }
+
+    private fun customFile(context: Context): File = File(dir(context), CUSTOM_FILE)
+
+    /** Встроенные модели + добавленные пользователем вручную. */
+    fun allModels(context: Context): List<AiModel> = (loadCustom(context) + MODELS).distinctBy { it.id }
+
+    fun modelById(context: Context, id: String): AiModel =
+        allModels(context).firstOrNull { it.id == id } ?: MODELS[1]
+
+    private fun loadCustom(context: Context): List<AiModel> = runCatching {
+        if (customFile(context).isFile) parseCustomModels(customFile(context).readText()) else emptyList()
+    }.getOrElse { emptyList() }
+
+    internal fun parseCustomModels(raw: String): List<AiModel> {
+        if (raw.isBlank()) return emptyList()
+        val array = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return emptyList()
+        return array.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val apiKey = obj["apiKey"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (!id.matches(Regex("[A-Za-z0-9._-]+"))) return@mapNotNull null
+            if (name.isEmpty() || !isHttpUrl(url)) return@mapNotNull null
+            AiModel(
+                id = id, name = name, params = "", sizeMb = 0, ramGb = 0,
+                note = "Добавлена вручную", url = url, recommended = true,
+                chip = "—", freeMb = 0, risk = "", apiKey = apiKey, custom = true
+            )
+        }
+    }
+
+    private fun saveCustom(context: Context, models: List<AiModel>) {
+        val array = JsonArray(models.map { m ->
+            JsonObject(mapOf(
+                "id" to JsonPrimitive(m.id),
+                "name" to JsonPrimitive(m.name),
+                "url" to JsonPrimitive(m.url),
+                "apiKey" to JsonPrimitive(m.apiKey)
+            ))
+        })
+        customFile(context).writeText(array.toString())
+    }
+
+    private fun isHttpUrl(value: String): Boolean =
+        value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true)
+
+    /** Добавляет модель, которую пользователь указал по URL (необязательно с API-ключом). */
+    fun addCustomModel(context: Context, name: String, url: String, apiKey: String): Result<AiModel> {
+        val cleanName = name.trim()
+        val cleanUrl = url.trim()
+        if (cleanName.isEmpty() || !isHttpUrl(cleanUrl)) {
+            return Result.failure(IllegalArgumentException("Укажите название и URL модели (http:// или https://)"))
+        }
+        val model = AiModel(
+            id = "custom-" + UUID.randomUUID().toString().take(8),
+            name = cleanName.take(80),
+            params = "", sizeMb = 0, ramGb = 0,
+            note = "Добавлена вручную", url = cleanUrl, recommended = true,
+            chip = "—", freeMb = 0, risk = "",
+            apiKey = apiKey.trim(), custom = true
+        )
+        return runCatching {
+            saveCustom(context, loadCustom(context) + model)
+            AppLog.i(TAG, "модель добавлена вручную: ${model.id}, \"${model.name}\", url=${AppLog.maskUrl(model.url)}")
+            model
+        }
+    }
 
     private fun selectedFile(context: Context): File = File(dir(context), "selected.txt")
 
     /** Выбранная модель; при первом запуске — рекомендованная. */
     fun selectedId(context: Context): String {
         val saved = runCatching { selectedFile(context).readText().trim() }.getOrNull()
-        return saved?.takeIf { id -> MODELS.any { it.id == id } } ?: MODELS.first { it.recommended }.id
+        val models = allModels(context)
+        return saved?.takeIf { id -> models.any { it.id == id } }
+            ?: models.firstOrNull { it.recommended }?.id ?: MODELS.first { it.recommended }.id
     }
 
     fun select(context: Context, id: String) {
-        if (MODELS.none { it.id == id }) return
+        if (allModels(context).none { it.id == id }) return
         runCatching { selectedFile(context).writeText(id) }
         AppLog.i(TAG, "выбрана модель: $id")
     }
@@ -208,7 +288,7 @@ object OfflineAgent {
         modelFile(context, id).let { it.isFile && it.length() > MIN_MODEL_BYTES }
 
     fun downloadedIds(context: Context): Set<String> =
-        MODELS.filter { isDownloaded(context, it.id) }.map { it.id }.toSet()
+        allModels(context).filter { isDownloaded(context, it.id) }.map { it.id }.toSet()
 
     /**
      * Скачивает модель во временный .part и переименовывает по завершении.
@@ -219,7 +299,7 @@ object OfflineAgent {
         id: String,
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        val model = modelById(id)
+        val model = modelById(context, id)
         val target = modelFile(context, model.id)
         val part = File(target.parentFile, target.name + ".part")
         if (part.exists()) part.delete()
@@ -232,6 +312,9 @@ object OfflineAgent {
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS
                 setRequestProperty("User-Agent", "XrayClient/1.0 (Android)")
+                if (model.apiKey.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${model.apiKey}")
+                }
             }
             connection = conn
             cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -292,5 +375,9 @@ object OfflineAgent {
         val targetRemoved = target.isFile && target.delete()
         val partRemoved = part.isFile && part.delete()
         if (targetRemoved || partRemoved) AppLog.i(TAG, "модель удалена: $id")
+        if (loadCustom(context).any { it.id == id }) {
+            runCatching { saveCustom(context, loadCustom(context).filterNot { it.id == id }) }
+            AppLog.i(TAG, "ручная модель удалена из списка: $id")
+        }
     }
 }

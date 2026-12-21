@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.collectAsState
@@ -91,6 +93,7 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var analyzing by remember { mutableStateOf(false) }
 
     var selectedModelId by remember { mutableStateOf(OfflineAgent.selectedId(context)) }
+    var models by remember { mutableStateOf(OfflineAgent.allModels(context)) }
     var downloadedIds by remember { mutableStateOf(OfflineAgent.downloadedIds(context)) }
     var modelDownloaded by remember { mutableStateOf(OfflineAgent.isDownloaded(context)) }
     var modelBytes by remember { mutableLongStateOf(0L) }
@@ -114,13 +117,20 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     /** Сколько ждём, прежде чем честно сказать «считаю в фоне». */
     var backgroundHint by remember { mutableStateOf(false) }
     var logPeriod by remember { mutableStateOf(LogPeriod.WEEK) }
-    var modelTab by remember { mutableStateOf(ModelTab.RECOMMENDED) }
+    var showAddModelDialog by remember { mutableStateOf(false) }
+    var modelTab by remember {
+        mutableStateOf(
+            if (OfflineAgent.downloadedIds(context).isNotEmpty()) ModelTab.DOWNLOADED
+            else ModelTab.RECOMMENDED
+        )
+    }
     // Панель сырых строк процесса модели — только при включённом переключателе в режиме
     // разработчика (FR-014); по умолчанию выключена, обычному пользователю не видна.
     var showProcessLog by remember { mutableStateOf(false) }
 
     fun refreshModelState() {
         OfflineAgent.migrateLegacyModel(context)
+        models = OfflineAgent.allModels(context)
         downloadedIds = OfflineAgent.downloadedIds(context)
         modelDownloaded = OfflineAgent.isDownloaded(context, selectedModelId)
         val file = OfflineAgent.modelFile(context, selectedModelId)
@@ -301,15 +311,12 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 findings?.forEach { finding -> FindingCard(finding) }
 
                 OfflineAgentCard(
-                    models = OfflineAgent.MODELS,
+                    models = models,
                     tab = modelTab,
                     onTabChange = { tab ->
                         modelTab = tab
-                        // Чтобы кнопки скачивания не относились к модели из другой вкладки.
-                        // DOWNLOADED: выбираем любую скачанную; если скачанных нет — оставляем
-                        // текущий выбор (безопасный fallback: запуск незагруженной модели не разрешён).
                         if (!downloading) {
-                            val visible = modelsForTab(OfflineAgent.MODELS, tab, downloadedIds)
+                            val visible = modelsForTab(models, tab, downloadedIds)
                             if (visible.none { it.id == selectedModelId }) {
                                 visible.firstOrNull()?.let { model ->
                                     selectedModelId = model.id
@@ -334,11 +341,32 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                         }
                     },
                     onDownload = ::startDownload,
+                    onAddModel = { showAddModelDialog = true },
                     onDelete = {
                         OfflineAgent.delete(context, selectedModelId)
                         refreshModelState()
                     }
                 )
+
+                if (showAddModelDialog) {
+                    AddCustomModelDialog(
+                        onDismiss = { showAddModelDialog = false },
+                        onSave = { name, url, apiKey ->
+                            OfflineAgent.addCustomModel(context, name, url, apiKey).fold(
+                                onSuccess = { model ->
+                                    showAddModelDialog = false
+                                    selectedModelId = model.id
+                                    OfflineAgent.select(context, model.id)
+                                    refreshModelState()
+                                    null
+                                },
+                                onFailure = { e ->
+                                    e.message ?: "Не удалось добавить модель"
+                                }
+                            )
+                        }
+                    )
+                }
 
                 ModelChatCard(
                     available = modelDownloaded,
@@ -376,7 +404,7 @@ private const val IDENTITY_ANSWER =
 
 /** Находки правил + хвост лога: модель должна отвечать по реальным данным, а не вслепую. */
 private val TECHNICAL_QUESTION = Regex(
-    "vpn|подключ|туннел|прокси|пинг|узел|сервер|групп|лог|ошибк|не работ|блокир|tls|dns|трафик",
+    "vpn|подключ|туннел|прокси|пинг|узел|сервер|групп|лог|ошибк|не работ|блокир|tls|dns|трафик|amnezia|амнез|wireguard|\\bwg\\b",
     RegexOption.IGNORE_CASE
 )
 
@@ -496,9 +524,11 @@ private fun OfflineAgentCard(
     error: String?,
     onSelect: (String) -> Unit,
     onDownload: () -> Unit,
+    onAddModel: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val selected = OfflineAgent.modelById(selectedId)
+    val context = LocalContext.current
+    val selected = OfflineAgent.modelById(context, selectedId)
     AssistantCard {
         Text(
             text = "Офлайн-агент",
@@ -532,7 +562,6 @@ private fun OfflineAgentCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-
         visibleModels.forEach { model ->
             val downloaded = model.id in downloadedIds
             val isSelected = model.id == selectedId
@@ -572,33 +601,45 @@ private fun OfflineAgentCard(
                             )
                         }
                     }
-                    Text(
-                        text = "${model.params} параметров · ~${model.sizeMb} МБ · от ${model.ramGb} ГБ ОЗУ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = model.note,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.model_requirements,
-                            model.ramGb,
-                            model.chip,
-                            model.freeMb
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = stringResource(R.string.model_risk, model.risk),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
+                    if (model.custom) {
+                        Text(
+                            text = model.note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "${model.params} параметров · ~${model.sizeMb} МБ · от ${model.ramGb} ГБ ОЗУ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = model.note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.model_requirements,
+                                model.ramGb,
+                                model.chip,
+                                model.freeMb
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = stringResource(R.string.model_risk, model.risk),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
                 }
             }
+        }
+
+        OutlinedButton(onClick = onAddModel, enabled = !downloading, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.model_add_manual))
         }
 
         Text(
@@ -632,7 +673,7 @@ private fun OfflineAgentCard(
                 val exists = selectedId in downloadedIds
                 Text(if (exists) "Скачать заново" else "Скачать ${selected.name}")
             }
-            if ((selectedId in downloadedIds || modelBytes > 0L) && !downloading) {
+            if ((selectedId in downloadedIds || modelBytes > 0L || selected.custom) && !downloading) {
                 OutlinedButton(onClick = onDelete) {
                     Icon(
                         Icons.Default.Delete,
@@ -813,22 +854,15 @@ private fun downloadProgressText(downloaded: Long, total: Long): String {
 private fun formatMb(bytes: Long): String =
     String.format(Locale.getDefault(), "%.1f МБ", bytes.toDouble() / (1024.0 * 1024.0))
 
-/** Вкладки моделей: рекомендованные — курируемая подборка из лёгких и тяжёлых;
- *  «Загруженные модели» — все уже скачанные файлы независимо от категории. */
 internal enum class ModelTab { RECOMMENDED, LIGHT, HEAVY, DOWNLOADED }
 
 private fun AiModel.inTab(tab: ModelTab): Boolean = when (tab) {
     ModelTab.RECOMMENDED -> recommended
     ModelTab.LIGHT -> tier == ModelTier.LIGHT
     ModelTab.HEAVY -> tier == ModelTier.HEAVY
-    // DOWNLOADED не категория: отбирается по скачанным id в modelsForTab.
     ModelTab.DOWNLOADED -> false
 }
 
-/**
- * Чистая фильтрация вкладки (JVM-тест): для DOWNLOADED — только модели с id из
- * [downloadedIds]; остальные вкладки сохраняют прежний состав через [inTab].
- */
 internal fun modelsForTab(
     models: List<AiModel>,
     tab: ModelTab,
@@ -844,6 +878,64 @@ private fun modelTabLabel(tab: ModelTab): Int = when (tab) {
     ModelTab.DOWNLOADED -> R.string.model_tab_downloaded
 }
 
+@Composable
+private fun AddCustomModelDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String, url: String, apiKey: String) -> String?
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.model_add_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; error = null },
+                    label = { Text(stringResource(R.string.model_name_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it; error = null },
+                    label = { Text(stringResource(R.string.model_url_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text(stringResource(R.string.model_api_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                error?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val err = onSave(name, url, apiKey)
+                if (err != null) error = err
+            }) {
+                Text(stringResource(R.string.model_add_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
+}
+
 /** Через сколько честно сказать, что модель считает в фоне. */
 private const val BACKGROUND_HINT_MS = 3_000L
 
@@ -855,6 +947,3 @@ private const val ANALYSIS_DIAGNOSTICS_BUDGET = 6_000
 
 /** Лимит генерации для анализа логов: дефолтные 192 токена не обрезают ответ (FR-007). */
 private const val ANALYSIS_MAX_TOKENS = 768
-
-
-
