@@ -89,6 +89,12 @@
                 android:value="vpn" />
         </service>
 
+        <!-- Нативный движок AmneziaWG в отдельном процессе: его Go runtime несовместим с libgojni xray-core. -->
+        <service
+            android:name=".awg.AwgEngineService"
+            android:exported="false"
+            android:process=":awg" />
+
         <!-- Генерация локальной модели в фоне: foreground-сервис с уведомлением прогресса. -->
         <service
             android:name=".service.AssistantInferenceService"
