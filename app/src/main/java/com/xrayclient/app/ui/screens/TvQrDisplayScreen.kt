@@ -94,6 +94,9 @@ fun TvQrDisplayScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // На Android 15+ окно рисуется под статус-баром и вырезом камеры.
+            // Держим заголовок и остальное содержимое в безопасной области экрана.
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(
                 horizontal = if (tvMode) 12.dp else 16.dp,
                 vertical = if (tvMode) 12.dp else 8.dp,
