@@ -114,6 +114,34 @@ class ExtendedUiTest {
         }
     }
 
+    /** QR-кнопка на телефоне стоит слева от настроек и открывает экран передачи подписки. */
+    @Test
+    fun qrShareButtonOpensSharingScreen() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitAppWindow()
+            val settings = awaitObject(By.desc("Настройки"), "На главном экране нет кнопки «Настройки»")
+            val qr = awaitObject(By.desc("Передача подписки"), "На главном экране нет кнопки QR")
+            assertTrue(
+                "Кнопка QR должна быть слева от кнопки настроек",
+                qr.visibleBounds.right <= settings.visibleBounds.left,
+            )
+
+            qr.click()
+            awaitObject(By.text("Передача подписки"), "Экран передачи подписки не открылся")
+            awaitObject(By.desc("QR-код для передачи подписки"), "На экране передачи подписки нет QR-кода")
+            val screenBottom = device.findObject(By.res("android:id/content"))?.visibleBounds?.bottom
+                ?: device.displayHeight
+            listOf("Оба устройства", "Назад").forEach { text ->
+                val bottom = awaitObject(By.textContains(text), "На экране передачи подписки не видно «$text» без прокрутки")
+                    .visibleBounds.bottom
+                assertTrue(
+                    "«$text» не помещается на экран без прокрутки (низ $bottom, экран $screenBottom)",
+                    bottom <= screenBottom,
+                )
+            }
+        }
+    }
+
     /** «Добавить провайдера» открывается и закрывается «Отменой» без изменений на экране. */
     @Test
     fun addProviderDialogOpensAndCancels() {
@@ -155,7 +183,8 @@ class ExtendedUiTest {
                     assertNotNull("Не найден раздел настроек «$header»", headerObject)
                     headerObject!!.click()
                     device.waitForIdle(300)
-                    if (ensureVisibleText(content, timeoutMs = 6_000) != null) break
+                    // На медленном эмуляторе раскрытый раздел может несколько секунд доезжать в кадр.
+                    if (ensureVisibleText(content, timeoutMs = 20_000) != null) break
                     if (++attempt >= 2) throw AssertionError(
                         "Раздел «$header» не раскрылся: не появился «$content» (2 клика)",
                     )

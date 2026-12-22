@@ -1216,14 +1216,11 @@ fun ServerListScreen(
                             }
                         },
                         actions = {
-                            // Кнопка QR-кода для TV: показывается только в режиме ТВ
-                            if (LocalTvMode.current) {
-                                IconButton(onClick = { navController.navigate("tv-qr-display") }) {
-                                    Icon(
-                                        Icons.Default.QrCode,
-                                        contentDescription = stringResource(R.string.share_subscription_title)
-                                    )
-                                }
+                            IconButton(onClick = { navController.navigate("tv-qr-display") }) {
+                                Icon(
+                                    Icons.Default.QrCode,
+                                    contentDescription = stringResource(R.string.share_subscription_title)
+                                )
                             }
                             IconButton(onClick = { navController.navigate("settings") }) {
                                 Icon(
@@ -2605,9 +2602,10 @@ private fun isAmneziaProvider(provider: Provider, nodes: List<Server>): Boolean 
 /** Значение для «Поделиться»: ссылка подписки или AWG-конфиг, если ссылки нет. */
 private fun shareableSubscription(provider: Provider, nodes: List<Server>): String {
     val url = provider.url.trim()
-    if (url.isNotBlank()) return url
+    if (TvSubscriptionShare.isShareableSubscription(url)) return url
     return nodes.filter { it.protocol == Protocol.AmneziaWG && it.awgConfig.isNotBlank() }
         .map { it.awgConfig.trim() }
+        .filter { TvSubscriptionShare.isShareableSubscription(it) }
         .distinct()
         .joinToString("\n\n")
 }
