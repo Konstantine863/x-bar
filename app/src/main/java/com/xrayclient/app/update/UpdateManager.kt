@@ -30,6 +30,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * Обновления из GitHub Releases.
@@ -69,6 +70,8 @@ object UpdateManager {
         val version: String? = null,
         val progress: Float = 0f,
         val readyPath: String? = null,
+        /** Фактический versionCode APK, прочитанный и проверенный после загрузки. */
+        val archiveVersionCode: Int? = null,
         val error: String? = null,
     ) {
         val busy: Boolean get() = phase == Phase.CHECKING || phase == Phase.DOWNLOADING
@@ -83,7 +86,11 @@ object UpdateManager {
         val tag: String,
         val versionCode: Int,
         val apkUrl: String,
+        val assetSize: Long? = null,
+        val sha256: String? = null,
     )
+
+    internal data class ArchiveIdentity(val versionCode: Int, val versionName: String)
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -114,6 +121,7 @@ object UpdateManager {
      * Повторные вызовы внутри сессии гасит флаг busy в check().
      */
     fun checkOnStart(context: Context) {
+        if (_state.value.busy) return
         val dir = File(context.cacheDir, UPDATE_DIR)
         cleanup(context, File(dir, APK_NAME).takeIf { it.exists() })
         if (OWNER.isBlank()) {
@@ -132,6 +140,8 @@ object UpdateManager {
     fun check(context: Context) {
         if (_state.value.busy) return
         _state.value = State(phase = Phase.CHECKING)
+        // Старое действие установки не должно пережить начало проверки нового релиза.
+        cancelNotification(context)
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { checkAndNotify(context) }
                 .onFailure {
@@ -179,6 +189,7 @@ object UpdateManager {
         }
         if (_state.value.busy) return
         _state.value = State(phase = Phase.DOWNLOADING, version = release.tag, progress = 0f)
+        cancelNotification(context)
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             runCatching { downloadRelease(context, release) }
                 .onFailure {
@@ -190,14 +201,34 @@ object UpdateManager {
 
     private suspend fun downloadRelease(context: Context, release: Release) {
         _state.value = State(phase = Phase.DOWNLOADING, version = release.tag, progress = 0f)
+        cancelNotification(context)
         val file = download(context, release) { percent ->
             _state.value = State(phase = Phase.DOWNLOADING, version = release.tag, progress = percent)
         } ?: run {
             _state.value = State(phase = Phase.ERROR, version = release.tag, error = "загрузка не удалась")
             return
         }
+        val archive = readArchiveIdentity(context, file)
+        val verifiedArchive = archive?.takeIf { isDownloadedArchiveValid(it, release.tag, APP_VERSION_CODE) }
+        if (verifiedArchive == null) {
+            val code = archive?.versionCode ?: 0
+            AppLog.e(
+                TAG,
+                "обновления: скачанный APK не прошёл проверку (версия ${archive?.versionName ?: "?"}, " +
+                    "код $code; ожидались ${release.tag} новее установленного кода $APP_VERSION_CODE) — файл удалён",
+            )
+            file.delete()
+            _state.value = State(phase = Phase.ERROR, version = release.tag, error = "скачанный APK не соответствует релизу")
+            return
+        }
         cleanup(context, file)
-        _state.value = State(phase = Phase.READY, version = release.tag, progress = 1f, readyPath = file.absolutePath)
+        _state.value = State(
+            phase = Phase.READY,
+            version = release.tag,
+            progress = 1f,
+            readyPath = file.absolutePath,
+            archiveVersionCode = verifiedArchive.versionCode,
+        )
         notifyAvailable(context, release, file)
     }
 
@@ -213,15 +244,21 @@ object UpdateManager {
             AppLog.e(TAG, "установка: файл не найден ${file.absolutePath}")
             return
         }
-        // В кэше мог остаться APK прошлого релиза (скачан до выхода нового). Ставить его
-        // нельзя: система откажет в даунгрейде, а пользователь увидит старую версию.
-        val archiveCode = archiveVersionCode(context, file)
-        if (isStaleArchive(archiveCode, BuildConfig.VERSION_CODE)) {
-            AppLog.w(
-                TAG,
-                "установка: скачанный APK (код $archiveCode) не новее установленного " +
-                    "${BuildConfig.VERSION_CODE}, файл удалён — проверяю обновления заново",
-            )
+        val current = _state.value
+        val archive = readArchiveIdentity(context, file)
+        if (current.readyPath != file.absolutePath || !canInstallArchive(current, archive, APP_VERSION_CODE)) {
+            if (current.busy) {
+                AppLog.w(TAG, "установка: старая команда отклонена — идёт обновление")
+                return
+            }
+            val code = archive?.versionCode ?: 0
+            val reason = if (archive == null || code <= 0) {
+                "скачанный APK не читается (код $code)"
+            } else {
+                "APK ${archive.versionName} (код $code) не соответствует ожидаемому релизу " +
+                    "${current.version.orEmpty()} (код ${current.archiveVersionCode ?: 0})"
+            }
+            AppLog.w(TAG, "установка: $reason, файл удалён — проверяю обновления заново")
             file.delete()
             _state.value = State()
             check(context)
@@ -252,22 +289,42 @@ object UpdateManager {
         }.onFailure { AppLog.e(TAG, "установка: не удалось открыть APK", it) }
     }
 
-    /** Код версии из APK-файла; 0 — файл не читается как пакет. */
-    private fun archiveVersionCode(context: Context, file: File): Int {
+    /** Версия и versionName из APK-файла; null — файл не читается как пакет. */
+    private fun readArchiveIdentity(context: Context, file: File): ArchiveIdentity? {
         val info = runCatching {
             context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-        }.getOrNull() ?: return 0
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        }.getOrNull() ?: return null
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             info.longVersionCode.toInt()
         } else {
             @Suppress("DEPRECATION")
             info.versionCode
         }
+        return ArchiveIdentity(versionCode = code, versionName = info.versionName.orEmpty())
     }
 
-    /** Скачанный APK не новее установленного: ставить его бессмысленно (система откажет). */
-    internal fun isStaleArchive(archiveCode: Int, installedCode: Int): Boolean =
-        archiveCode in 1..installedCode
+    private fun normalizedVersion(name: String): String = name.trim().removePrefix("v")
+
+    /** После загрузки APK должен быть читаемым, новее установленного и иметь versionName релиза. */
+    internal fun isDownloadedArchiveValid(
+        archive: ArchiveIdentity?,
+        expectedVersion: String,
+        installedCode: Int,
+    ): Boolean {
+        if (archive == null || archive.versionCode <= 0 || archive.versionCode <= installedCode) return false
+        val expected = normalizedVersion(expectedVersion)
+        return expected.isNotBlank() && normalizedVersion(archive.versionName) == expected
+    }
+
+    /** Установщик получает только тот APK, который был проверен для текущего READY-релиза. */
+    internal fun canInstallArchive(state: State, archive: ArchiveIdentity?, installedCode: Int): Boolean =
+        state.phase == Phase.READY &&
+            state.readyPath != null &&
+            state.version != null &&
+            state.archiveVersionCode != null &&
+            archive != null &&
+            archive.versionCode == state.archiveVersionCode &&
+            isDownloadedArchiveValid(archive, state.version, installedCode)
 
     /** В кэше обновлений держим только [keep] (актуальный APK); прочие APK и .part удаляем. */
     fun cleanup(context: Context, keep: File?) {
@@ -308,10 +365,23 @@ object UpdateManager {
         if (tag.isBlank()) return null
         val assets = root["assets"] as? JsonArray ?: return null
         var apkUrl: String? = null
+        var assetSize: Long? = null
+        var sha256: String? = null
         for (element in assets) {
             val asset = element as? JsonObject ?: continue
             if (asset["name"].contentOrNull().orEmpty().endsWith(".apk", ignoreCase = true)) {
                 apkUrl = asset["browser_download_url"].contentOrNull()?.takeIf { it.isNotBlank() }
+                val rawSize = asset["size"].contentOrNull()
+                assetSize = if (rawSize == null) null else rawSize.toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val rawDigest = asset["digest"].contentOrNull()
+                sha256 = if (rawDigest == null) {
+                    null
+                } else {
+                    if (!rawDigest.startsWith("sha256:", ignoreCase = true)) return null
+                    val hex = rawDigest.substringAfter(':')
+                    if (!SHA256_HEX.matches(hex)) return null
+                    hex.lowercase()
+                }
                 break
             }
         }
@@ -319,8 +389,19 @@ object UpdateManager {
             AppLog.e(TAG, "обновления: в релизе $tag нет APK")
             return null
         }
-        return Release(tag = tag, versionCode = versionCodeOf(tag), apkUrl = apkUrl)
+        return Release(tag = tag, versionCode = versionCodeOf(tag), apkUrl = apkUrl, assetSize = assetSize, sha256 = sha256)
     }
+
+    private val SHA256_HEX = Regex("^[0-9a-fA-F]{64}$")
+
+    /** Размер и SHA-256 сверяются с метаданными GitHub, если релиз их предоставил. */
+    internal fun matchesDownloadedAsset(
+        expectedSize: Long?,
+        expectedSha256: String?,
+        actualSize: Long,
+        actualSha256: String,
+    ): Boolean = (expectedSize == null || expectedSize == actualSize) &&
+        (expectedSha256 == null || expectedSha256.equals(actualSha256, ignoreCase = true))
 
     /** Строковое значение JSON-примитива; null для отсутствующего ключа/объекта/JSON null. */
     private fun JsonElement?.contentOrNull(): String? =
@@ -341,10 +422,14 @@ object UpdateManager {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "X-BAR/$APP_VERSION")
             }
+            val digest = MessageDigest.getInstance("SHA-256")
+            var read = 0L
             try {
                 if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
                 val total = conn.contentLengthLong.takeIf { it > 0 }
-                var read = 0L
+                if (release.assetSize != null && total != null && release.assetSize != total) {
+                    throw IOException("размер APK не совпадает с релизом")
+                }
                 conn.inputStream.use { input ->
                     tmp.outputStream().use { out ->
                         val buffer = ByteArray(64 * 1024)
@@ -352,6 +437,7 @@ object UpdateManager {
                             val n = input.read(buffer)
                             if (n <= 0) break
                             out.write(buffer, 0, n)
+                            digest.update(buffer, 0, n)
                             read += n
                             if (total != null) onProgress((read.toFloat() / total).coerceIn(0f, 1f))
                         }
@@ -360,14 +446,20 @@ object UpdateManager {
             } finally {
                 conn.disconnect()
             }
+            val actualSha = digest.digest().toHexString()
+            if (!matchesDownloadedAsset(release.assetSize, release.sha256, read, actualSha)) {
+                throw IOException("размер или SHA-256 APK не совпадает с релизом")
+            }
             if (!tmp.renameTo(target)) throw IOException("не удалось переименовать файл")
-            AppLog.d(TAG, "обновления: скачан ${release.tag}, ${target.length()} байт")
+            AppLog.d(TAG, "обновления: скачан ${release.tag}, ${target.length()} байт, SHA-256 $actualSha")
             target
         }.onFailure {
             tmp.delete()
             AppLog.e(TAG, "обновления: не удалось скачать APK", it)
         }.getOrNull()
     }
+
+    private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     /** Убирает оставшееся уведомление «доступна версия», когда обновляться уже некуда. */
     private fun cancelNotification(context: Context) {
