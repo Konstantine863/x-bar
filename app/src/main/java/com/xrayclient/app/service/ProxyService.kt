@@ -1336,8 +1336,8 @@ class ProxyService : VpnService() {
                     connection = conn
                     conn.requestMethod = "GET"
                     conn.instanceFollowRedirects = true
-                    conn.connectTimeout = 4_000
-                    conn.readTimeout = 4_000
+                    conn.connectTimeout = IP_CHECK_TIMEOUT_MS
+                    conn.readTimeout = IP_CHECK_TIMEOUT_MS
                     conn.setRequestProperty("User-Agent", "Xray/3.5.0")
                     conn.setRequestProperty("Accept", "text/plain, */*")
                     val raw = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.trim()
@@ -1448,6 +1448,8 @@ class ProxyService : VpnService() {
         private val IPV4_REGEX = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}\b""")
         private const val IP_REFRESH_MS = 5 * 60_000L
         private const val EXIT_IP_RETRY_DELAY_MS = 5_000L
+        /** Узел балансировщика может выходить на связь около 4–5 с; 4 с обрывали первый ответ. */
+        private const val IP_CHECK_TIMEOUT_MS = 10_000
         private const val DEFAULT_HTTP_PORT = 10809
         private const val DEFAULT_DNS_PORT = 10853
         private const val DEFAULT_MUX_CONCURRENCY = 8
