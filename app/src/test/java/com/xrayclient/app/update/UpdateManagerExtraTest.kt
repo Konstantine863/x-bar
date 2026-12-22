@@ -42,15 +42,69 @@ class UpdateManagerExtraTest {
         assertTrue(UpdateManager.isNewer("v0.0.1", "v0.0.0"))
     }
 
-    // ---------- устаревший скачанный APK ----------
+    // ---------- проверка скачанного APK и разрешение установки ----------
+
+    private val newArchive = UpdateManager.ArchiveIdentity(26, "1.0.25")
+    private val oldArchive = UpdateManager.ArchiveIdentity(25, "1.0.24")
+    private val readyNew = UpdateManager.State(
+        phase = UpdateManager.Phase.READY,
+        version = "1.0.25",
+        readyPath = "/cache/updates/x-bar-latest.apk",
+        archiveVersionCode = 26,
+    )
 
     @Test
-    fun `isStaleArchive rejects older or equal cached apk`() {
-        assertTrue(UpdateManager.isStaleArchive(9, 10))
-        assertTrue(UpdateManager.isStaleArchive(10, 10))
-        assertFalse(UpdateManager.isStaleArchive(11, 10))
-        // Нечитаемый файл (код 0) не считаем устаревшим: пусть решит установщик.
-        assertFalse(UpdateManager.isStaleArchive(0, 10))
+    fun `downloaded archive must match announced release and be newer than installed`() {
+        assertTrue(UpdateManager.isDownloadedArchiveValid(newArchive, "1.0.25", installedCode = 25))
+        assertTrue(UpdateManager.isDownloadedArchiveValid(newArchive, "v1.0.25", installedCode = 25))
+        assertFalse(UpdateManager.isDownloadedArchiveValid(oldArchive, "1.0.25", installedCode = 24))
+        assertFalse(UpdateManager.isDownloadedArchiveValid(newArchive, "1.0.26", installedCode = 25))
+        assertFalse(UpdateManager.isDownloadedArchiveValid(newArchive, "1.0.25", installedCode = 26))
+    }
+
+    @Test
+    fun `unreadable archive with version code zero is rejected`() {
+        assertFalse(UpdateManager.isDownloadedArchiveValid(null, "1.0.25", installedCode = 25))
+        assertFalse(
+            UpdateManager.isDownloadedArchiveValid(
+                UpdateManager.ArchiveIdentity(0, "1.0.25"), "1.0.25", installedCode = 25,
+            ),
+        )
+    }
+
+    @Test
+    fun `stale cached 1_0_24 is not offered to installer when 1_0_25 is expected`() {
+        // Установлено 1.0.23 (код 24), в кэше 1.0.24 (код 25), доступно 1.0.25 (код 26).
+        assertFalse(UpdateManager.canInstallArchive(readyNew, oldArchive, installedCode = 24))
+        assertTrue(UpdateManager.canInstallArchive(readyNew, newArchive, installedCode = 25))
+    }
+
+    @Test
+    fun `installer stays closed while checking or downloading and without verified archive`() {
+        assertFalse(UpdateManager.canInstallArchive(UpdateManager.State(UpdateManager.Phase.CHECKING), newArchive, 25))
+        assertFalse(
+            UpdateManager.canInstallArchive(
+                UpdateManager.State(UpdateManager.Phase.DOWNLOADING, version = "1.0.25"), newArchive, 25,
+            ),
+        )
+        assertFalse(UpdateManager.canInstallArchive(UpdateManager.State(UpdateManager.Phase.IDLE), newArchive, 25))
+        assertFalse(UpdateManager.canInstallArchive(readyNew, null, 25))
+        assertFalse(
+            UpdateManager.canInstallArchive(readyNew, UpdateManager.ArchiveIdentity(0, "1.0.25"), 25),
+        )
+        assertFalse(
+            UpdateManager.canInstallArchive(readyNew, UpdateManager.ArchiveIdentity(26, "1.0.24"), 25),
+        )
+    }
+
+    @Test
+    fun `downloaded asset must match GitHub size and sha256 when provided`() {
+        val sha = "508f55a207c964ab19b52aab3890fa732aa9559fa5d0979a53f4271ccdffc869"
+        assertTrue(UpdateManager.matchesDownloadedAsset(103166883L, sha, 103166883L, sha.uppercase()))
+        assertFalse(UpdateManager.matchesDownloadedAsset(103166883L, sha, 103166882L, sha))
+        assertFalse(UpdateManager.matchesDownloadedAsset(103166883L, sha, 103166883L, "0".repeat(64)))
+        assertTrue(UpdateManager.matchesDownloadedAsset(null, null, 123L, "0".repeat(64)))
+        assertFalse(UpdateManager.matchesDownloadedAsset(123L, null, 124L, "0".repeat(64)))
     }
 
     // ---------- parseRelease ----------
@@ -74,6 +128,26 @@ class UpdateManagerExtraTest {
         assertEquals("1.0.6", release!!.tag)
         assertEquals(10_006, release.versionCode)
         assertEquals("https://example.com/app.apk", release.apkUrl)
+    }
+
+    @Test
+    fun `parseRelease extracts apk sha256 and size when provided by GitHub`() {
+        val sha = "508f55a207c964ab19b52aab3890fa732aa9559fa5d0979a53f4271ccdffc869"
+        val release = UpdateManager.parseRelease(
+            """{"tag_name":"v1.0.25","assets":[{"name":"X-BAR.apk","size":103166883,"digest":"sha256:${sha.uppercase()}","browser_download_url":"https://example.com/app.apk"}]}""",
+        )
+        assertNotNull(release)
+        assertEquals(103166883L, release!!.assetSize)
+        assertEquals(sha, release.sha256)
+    }
+
+    @Test
+    fun `parseRelease rejects malformed digest or size instead of skipping verification`() {
+        val base = """{"tag_name":"v1.0.25","assets":[{"name":"X-BAR.apk",%s,"browser_download_url":"https://example.com/app.apk"}]}"""
+        assertNull(UpdateManager.parseRelease(base.format("\"digest\":\"sha256:not-a-digest\"")))
+        assertNull(UpdateManager.parseRelease(base.format("\"digest\":\"md5:abc\"")))
+        assertNull(UpdateManager.parseRelease(base.format("\"size\":0")))
+        assertNull(UpdateManager.parseRelease(base.format("\"size\":-1")))
     }
 
     @Test
