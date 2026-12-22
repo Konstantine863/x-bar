@@ -13,6 +13,8 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.xrayclient.app.data.DataStoreManager
 import com.xrayclient.app.update.UpdateManager
 import kotlinx.coroutines.runBlocking
@@ -117,7 +119,7 @@ class ExtendedUiTest {
     /** QR-кнопка на телефоне стоит слева от настроек и открывает экран передачи подписки. */
     @Test
     fun qrShareButtonOpensSharingScreen() {
-        ActivityScenario.launch(MainActivity::class.java).use {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitAppWindow()
             val settings = awaitObject(By.desc("Настройки"), "На главном экране нет кнопки «Настройки»")
             val qr = awaitObject(By.desc("Передача подписки"), "На главном экране нет кнопки QR")
@@ -127,8 +129,19 @@ class ExtendedUiTest {
             )
 
             qr.click()
-            awaitObject(By.text("Передача подписки"), "Экран передачи подписки не открылся")
-            awaitObject(By.desc("QR-код для передачи подписки"), "На экране передачи подписки нет QR-кода")
+            // Первая генерация QR-битмапа может быть медленной на эмуляторе без аппаратного GPU.
+            val title = awaitObject(By.text("Передача подписки"), "Экран передачи подписки не открылся", timeoutMs = 30_000)
+            awaitObject(By.desc("QR-код для передачи подписки"), "На экране передачи подписки нет QR-кода", timeoutMs = 30_000)
+            var safeTop = 0
+            scenario.onActivity { activity ->
+                safeTop = ViewCompat.getRootWindowInsets(activity.window.decorView)
+                    ?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())
+                    ?.top ?: 0
+            }
+            assertTrue(
+                "Заголовок «Передача подписки» перекрыт статус-баром или камерой (верх ${title.visibleBounds.top}, безопасная граница $safeTop)",
+                title.visibleBounds.top >= safeTop,
+            )
             val screenBottom = device.findObject(By.res("android:id/content"))?.visibleBounds?.bottom
                 ?: device.displayHeight
             listOf("Оба устройства", "Назад").forEach { text ->
