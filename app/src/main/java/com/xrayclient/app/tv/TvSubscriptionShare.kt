@@ -269,7 +269,7 @@ object TvSubscriptionShare {
      */
     fun parseQrString(qrString: String): QrPayload? {
         return try {
-            val uri = android.net.Uri.parse(qrString)
+            val uri = java.net.URI(qrString)
 
             if (uri.scheme != "xbar-share") {
                 android.util.Log.w(TAG, "Неверная схема QR-кода: ${uri.scheme}")
@@ -278,8 +278,17 @@ object TvSubscriptionShare {
 
             val ip = uri.host ?: return null
             val port = uri.port.takeIf { it > 0 } ?: return null
-            val token = uri.getQueryParameter("token")?.takeIf { it.isNotBlank() } ?: return null
-            val timestamp = uri.getQueryParameter("ts")?.toLongOrNull() ?: System.currentTimeMillis()
+            val params = (uri.rawQuery ?: "")
+                .split("&")
+                .mapNotNull { part ->
+                    val idx = part.indexOf('=')
+                    if (idx <= 0) null
+                    else java.net.URLDecoder.decode(part.substring(0, idx), "UTF-8") to
+                        java.net.URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                }
+                .toMap()
+            val token = params["token"]?.takeIf { it.isNotBlank() } ?: return null
+            val timestamp = params["ts"]?.toLongOrNull() ?: System.currentTimeMillis()
 
             android.util.Log.d(TAG, "QR-код распознан: IP=$ip, порт=$port, токен=${token.take(8)}...")
 

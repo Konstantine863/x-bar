@@ -174,10 +174,17 @@ object XrayCore {
             val root = Json.parseToJsonElement(json) as? JsonObject ?: return json
             val outbounds = root["outbounds"] as? JsonArray ?: return json
             var applied = 0
+            var skippedXhttp = 0
             val rewritten = outbounds.map { element ->
                 val outbound = element as? JsonObject ?: return@map element
                 val protocol = (outbound["protocol"] as? JsonPrimitive)?.content?.lowercase()
                 if (protocol == null || protocol !in MUX_PROTOCOLS) return@map element
+                if (outbound["mux"] is JsonObject) return@map element
+                val network = ((outbound["streamSettings"] as? JsonObject)?.get("network") as? JsonPrimitive)?.content?.lowercase()
+                if (network == "xhttp" || network == "splithttp") {
+                    skippedXhttp++
+                    return@map element
+                }
                 val mux = buildJsonObject {
                     put("enabled", true)
                     put("concurrency", concurrency)
@@ -188,13 +195,14 @@ object XrayCore {
                 JsonObject(outbound.toMutableMap().apply { put("mux", mux) })
             }
             if (applied == 0) {
+                if (skippedXhttp > 0) AppLog.i(TAG, "[MUX] XHTTP-аутбаунды без mux: $skippedXhttp")
                 AppLog.w(TAG, "[MUX] в конфиге нет прокси-аутбаундов, пропуск")
                 return json
             }
             AppLog.i(
                 TAG,
                 "[MUX] enabled=true, concurrency=$concurrency, xudp=$xudpConcurrency, " +
-                    "quic=$xudpProxyUDP443 (аутбаундов: $applied)"
+                    "quic=$xudpProxyUDP443 (аутбаундов: $applied, XHTTP без mux: $skippedXhttp)"
             )
             JsonObject(root.toMutableMap().apply {
                 put("outbounds", JsonArray(rewritten))
@@ -538,6 +546,49 @@ object XrayCore {
             AppLog.e(TAG, "[CONFIG] ошибка сборки JSON", t)
             throw t
         }
+    }
+
+    /**
+     * Один временный Xray на группу: отдельный SOCKS-inbound и outbound на каждый узел.
+     * Позволяет замерить все узлы группы параллельно без запуска ядра на каждый узел.
+     */
+    fun buildMultiConfig(servers: List<Server>, ports: List<Int>): String {
+        require(servers.isNotEmpty() && servers.size == ports.size) { "Пустой список узлов или портов" }
+        return buildJsonObject {
+            put("log", buildJsonObject { put("loglevel", "warning") })
+            put("stats", buildJsonObject {})
+            put("inbounds", buildJsonArray {
+                servers.forEachIndexed { index, _ ->
+                    add(buildJsonObject {
+                        put("tag", "ping-in-$index")
+                        put("listen", "127.0.0.1")
+                        put("port", ports[index])
+                        put("protocol", "socks")
+                        put("settings", buildJsonObject {
+                            put("auth", "noauth")
+                            put("udp", true)
+                            put("ip", "127.0.0.1")
+                        })
+                    })
+                }
+            })
+            put("outbounds", buildJsonArray {
+                servers.forEachIndexed { index, server ->
+                    add(buildOutbound(server, "ping-out-$index"))
+                }
+            })
+            put("routing", buildJsonObject {
+                put("rules", buildJsonArray {
+                    servers.indices.forEach { index ->
+                        add(buildJsonObject {
+                            put("type", "field")
+                            put("inboundTag", buildJsonArray { add("ping-in-$index") })
+                            put("outboundTag", "ping-out-$index")
+                        })
+                    }
+                })
+            })
+        }.toString()
     }
 
     /**

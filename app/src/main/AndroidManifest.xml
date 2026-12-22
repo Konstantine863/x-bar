@@ -95,6 +95,16 @@
             android:exported="false"
             android:process=":awg" />
 
+        <!-- Временный VPN для замера пинга AmneziaWG, когда основной туннель выключен. -->
+        <service
+            android:name=".awg.AwgPingService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
         <!-- Генерация локальной модели в фоне: foreground-сервис с уведомлением прогресса. -->
         <service
             android:name=".service.AssistantInferenceService"

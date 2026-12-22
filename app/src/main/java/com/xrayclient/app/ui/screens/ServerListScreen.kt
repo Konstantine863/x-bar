@@ -89,7 +89,6 @@ import com.xrayclient.app.ui.tv.LocalTvMode
 import com.xrayclient.app.ui.tv.tvFocus
 import com.xrayclient.app.ui.tv.tvFocusGroup
 import com.xrayclient.app.tv.TvSubscriptionShare
-import com.xrayclient.app.core.FastPing
 import com.xrayclient.app.core.GroupPinger
 import com.xrayclient.app.core.RuntimeStatus
 import com.xrayclient.app.core.XrayCore
@@ -121,7 +120,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -137,8 +135,6 @@ private var startupPingDone = false
 private const val PING_BUDGET_MS = 2_800L
 private const val PING_RETRY_MS = 1_500L
 private const val PING_FALLBACK_TIMEOUT_MS = 2_500L
-private const val PING_SERIAL_BUDGET_MS = 9_000L
-private const val PING_MEASURE_GUARD_MS = 6_000L
 private const val TAP_WINDOW_MS = 400L
 private const val LOCAL_PROVIDER_ID = "local"
 private const val MANUAL_GROUP_TITLE = "Узлы"
@@ -699,7 +695,9 @@ fun ServerListScreen(
             toast(context.getString(R.string.error_import_empty))
             return
         }
-        if (body.startsWith("http://", true) || body.startsWith("https://", true)) {
+        if (body.startsWith("http://", true) || body.startsWith("https://", true) ||
+            body.startsWith("vpn://", true)
+        ) {
             addProvider(body.lineSequence().first().trim())
             return
         }
@@ -932,7 +930,8 @@ fun ServerListScreen(
         }
     }
 
-    // пинг представителей групп: берём первый узел каждой группы
+    // Пинг всех узлов провайдера: Xray — временный SOCKS + HTTP GET/HEAD, AWG — временный VPN.
+    // В UI по-прежнему одна строка на группу, значение — среднее по измеренным узлам.
     fun pingProvider(provider: Provider, nodes: List<Server>) {
         if (nodes.isEmpty() || provider.id in pingingProviders) return
         // Старые значения не должны висеть, пока идёт новый замер.
@@ -944,123 +943,110 @@ fun ServerListScreen(
             refreshJobs.clear()
             refreshingProviders = emptySet()
         }
-        val representatives = nodes.groupBy { it.group }.toList()
+        val groups = nodes.groupBy { it.group }.toList()
         // ping-type из подписки применяется, только если пользователь не выбрал тип в настройках.
         val method = SettingsMerge.pingMethod(
             userPingMethod,
             provider.param(Managed.PING_TYPE),
             DataStoreManager.DEFAULT_PING_METHOD
         )
-        val timeoutSeconds = userPingTimeout.toIntOrNull()?.coerceIn(5, 15) ?: 5
+        val providerTimeout = if (provider.isParamEnabled("proxy-ping-timeout")) {
+            provider.param("proxy-ping-timeout")?.toIntOrNull()?.coerceIn(5, 30)
+        } else null
+        val timeoutSeconds = providerTimeout ?: (userPingTimeout.toIntOrNull()?.coerceIn(5, 15) ?: 5)
         val timeoutMs = timeoutSeconds * 1000
-        val testUrl = userPingUrl.ifBlank { null }
-        // Double — два замера и минимум; KeepAlive — один.
-        val attempts = if (userPingViaProxy == "double") 2 else 1
-        val tunnelUp = RuntimeStatus.state.value == ConnState.CONNECTED
+        val providerUrl = if (provider.isParamEnabled(Managed.CHECK_URL)) provider.param(Managed.CHECK_URL)?.trim() else null
+        val testUrl = providerUrl?.takeIf { it.isNotBlank() }
+            ?: userPingUrl.trim().takeIf { it.isNotBlank() }
+            ?: "https://www.gstatic.com/generate_204"
+        val viaMode = userPingViaProxy
+        val httpMethod = if (method == "proxy-get") "GET" else "HEAD"
         val isViaProxy = method == "proxy-head" || method == "proxy-get"
+        // Скрытый групповой замер: выборка узлов, один запрос на узел и короткий тайм-аут для скорости.
+        val groupProbeTimeoutMs = timeoutMs.coerceAtMost(5_000)
+        val groupProbeMode = "single"
         AppLog.i(
             TAG,
-            "[UI] пинг групп провайдера ${provider.id}: групп=${representatives.size}, " +
-                "узлов=${nodes.size}, тип=$method, тайм-аут=${timeoutSeconds}с, " +
-                "замеров=$attempts, туннель поднят=$tunnelUp"
+            "[UI] пинг провайдера ${provider.id}: групп=${groups.size}, узлов=${nodes.size}, " +
+                "тип=$method, http=$httpMethod, url=$testUrl, тайм-аут=${timeoutSeconds}с, режим=$viaMode"
         )
         val job = scope.launch {
             pingingProviders = pingingProviders + provider.id
             try {
                 val results = java.util.concurrent.ConcurrentHashMap<String, Long>()
-                suspend fun measure(group: String, server: Server, socksPort: Int = 10809): Long? {
-                    if (server.protocol == Protocol.AmneziaWG) return awgLatency(server, timeoutSeconds)
-                    return when (method) {
-                    "icmp" -> icmpLatency(server.address, timeoutSeconds)
-                    "tunnel" -> bestOf(attempts) {
-                        NetPing.tcpLatency(
-                            server.address,
-                            server.port,
-                            timeoutMs = timeoutMs,
-                            viaTunnel = tunnelUp,
-                            testUrl = testUrl
-                        )
-                    }
-                    "tcp" -> NetPing.tcpLatency(
-                        server.address,
-                        server.port,
-                        timeoutMs = timeoutMs
-                    )
-                    else -> {
-                        val config = provider.rawConfigs[group]
-                            ?: runCatching {
-                                XrayCore.buildGroupConfig(
-                                    group,
-                                    nodes.filter { it.group == group }
-                                )
-                            }.getOrNull()
-                        if (config == null) {
-                            bestOf(attempts) {
-                                NetPing.tcpLatency(
-                                    server.address,
-                                    server.port,
-                                    timeoutMs = timeoutMs,
-                                    viaTunnel = tunnelUp,
-                                    testUrl = testUrl
-                                )
-                            }
-                        } else {
-                            val defaultUrl = testUrl ?: "https://www.gstatic.com/generate_204"
-                            // xhttp-узлы мерилка ядра не пробивает и виснет на них навсегда:
-                            // для таких групп сразу показываем TCP-задержку до сервера.
-                            val measured = if (server.streamJson.contains("\"xhttp\"")) {
-                                NetPing.tcpLatency(server.address, server.port, timeoutMs = timeoutMs)
-                            } else {
-                                withTimeoutOrNull(PING_MEASURE_GUARD_MS) {
-                                    FastPing.measure(config, defaultUrl)
-                                }
-                            }
-                            measured
-                        }
-                    }
-                    }
-                }
-                // Ядро меряет через один общий инстанс и не терпит параллельных вызовов.
-                // Меряем по очереди, показывая цифры по мере готовности; если ядро подвисло
-                // на группе (нативный вызов не отменяется), через 9 с добираем остаток по TCP.
-                withTimeoutOrNull(PING_SERIAL_BUDGET_MS) {
-                    for ((index, entry) in representatives.withIndex()) {
-                        val (group, groupNodes) = entry
-                        val measured = measure(group, groupNodes.first(), GroupPinger.portFor(index))
-                        results[XrayServiceManager.groupKey(provider.id, group)] = measured ?: 0L
-                        if (measured != null) {
-                            pings = pings + (XrayServiceManager.groupKey(provider.id, group) to measured)
-                        }
-                    }
-                }
-                val missing = representatives.filter { (group, _) ->
-                    (results[XrayServiceManager.groupKey(provider.id, group)] ?: 0L) <= 0L
-                }
-                if (missing.isNotEmpty()) {
-                    AppLog.i(TAG, "[UI] быстрый пинг не успел для ${missing.size} групп — TCP-добор")
+                if (isViaProxy) {
                     coroutineScope {
-                        missing.map { (group, groupNodes) ->
+                        groups.map { (group, groupNodes) ->
                             async(Dispatchers.IO) {
-                                val tcp = if (groupNodes.any { it.protocol == Protocol.AmneziaWG }) {
-                                    awgGroupLatency(groupNodes, timeoutSeconds)
-                                } else {
-                                    tcpGroupLatency(groupNodes)
+                                val key = XrayServiceManager.groupKey(provider.id, group)
+                                try {
+                                    var best: Long? = null
+                                    val xrayNodes = groupNodes.filter { it.protocol != Protocol.AmneziaWG }
+                                    if (xrayNodes.isNotEmpty()) {
+                                        best = GroupPinger.probeXrayGroupMin(
+                                            context.applicationContext, xrayNodes, testUrl, httpMethod, groupProbeTimeoutMs, groupProbeMode
+                                        )
+                                    }
+                                    if (best == null) {
+                                        for (server in groupNodes.filter { it.protocol == Protocol.AmneziaWG }.take(4)) {
+                                            val ms = GroupPinger.probeAwg(
+                                                context.applicationContext, server, testUrl, httpMethod, groupProbeTimeoutMs, groupProbeMode
+                                            )
+                                            if (ms != null && ms > 0) {
+                                                best = best?.let { minOf(it, ms) } ?: ms
+                                            }
+                                        }
+                                    }
+                                    val value = best?.takeIf { it > 0 }
+                                    results[key] = value ?: 0L
+                                    withContext(Dispatchers.Main) {
+                                        pings = pings + (key to value)
+                                    }
+                                    AppLog.i(TAG, "[UI] группа $group: мин пинг=${value ?: "н/д"} (серверов=${groupNodes.size})")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    AppLog.e(TAG, "[UI] пинг группы $group прерван", e)
+                                    results[key] = 0L
                                 }
-                                XrayServiceManager.groupKey(provider.id, group) to tcp
                             }
-                        }.forEach { deferred ->
-                            val (key, value) = deferred.await()
-                            results[key] = value ?: 0L
-                            if (value != null) pings = pings + (key to value)
-                        }
+                        }.awaitAll()
+                    }
+                } else {
+                    coroutineScope {
+                        groups.map { (group, groupNodes) ->
+                            async(Dispatchers.IO) {
+                                val key = XrayServiceManager.groupKey(provider.id, group)
+                                val server = groupNodes.first()
+                                val measured: Long? = when (method) {
+                                    "icmp" -> icmpLatency(server.address, timeoutSeconds)
+                                    "tunnel" -> bestOf(if (viaMode == "double") 2 else 1) {
+                                        NetPing.tcpLatency(
+                                            server.address,
+                                            server.port,
+                                            timeoutMs = timeoutMs,
+                                            viaTunnel = RuntimeStatus.state.value == ConnState.CONNECTED,
+                                            testUrl = testUrl
+                                        )
+                                    }
+                                    "tcp" -> NetPing.tcpLatency(server.address, server.port, timeoutMs = timeoutMs)
+                                    else -> if (server.protocol == Protocol.AmneziaWG) {
+                                        awgLatency(server, timeoutSeconds)
+                                    } else {
+                                        NetPing.tcpLatency(server.address, server.port, timeoutMs = timeoutMs)
+                                    }
+                                }
+                                results[key] = measured ?: 0L
+                            }
+                        }.awaitAll()
                     }
                 }
                 // Явно проставляем и нули, чтобы строка показала «н/д», а не пустоту.
-                pings = pings + representatives.associate { (group, _) ->
+                pings = pings + groups.associate { (group, _) ->
                     val key = XrayServiceManager.groupKey(provider.id, group)
                     key to results[key]?.takeIf { it > 0 }
                 }
-                AppLog.i(TAG, "[UI] пинг групп завершён: доступно ${results.values.count { it > 0 }}/${representatives.size}")
+                AppLog.i(TAG, "[UI] пинг провайдера завершён: доступно ${results.values.count { it > 0 }}/${groups.size}")
             } catch (e: CancellationException) {
                 AppLog.i(TAG, "[UI] пинг провайдера ${provider.id} отменён")
                 throw e
@@ -1995,6 +1981,7 @@ private fun ProviderCard(
                             pingTestUrl = pingTestUrl,
                             pingAsIcon = pingAsIcon,
                             isPinging = isConnecting && activeServerId == groupKey,
+                            isPingMeasuring = isPinging && !pings.containsKey(groupKey),
                             isActive = !isConnecting && activeServerId == groupKey,
                             isSelected = selectedGroup == rawGroup,
                             // Один тап — выбрать, двойной — подключить (или отключить, если уже активно).
@@ -2317,6 +2304,7 @@ private fun ProviderGroupRow(
     pingTestUrl: String? = null,
     pingAsIcon: Boolean,
     isPinging: Boolean,
+    isPingMeasuring: Boolean = false,
     isActive: Boolean,
     isSelected: Boolean = false,
     onClick: () -> Unit,
@@ -2407,7 +2395,13 @@ private fun ProviderGroupRow(
             }
             Spacer(Modifier.width(6.dp))
         }
-        if (isPinging) {
+        if (isPingMeasuring && !hasPing && localPing == null) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = scheme.primary
+            )
+        } else if (isPinging) {
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 2.dp
@@ -4171,6 +4165,7 @@ private fun TvServerColumn(
                     pingValue = pingValue,
                     showPing = hasPing,
                     pingAsIcon = pingAsIcon,
+                    isPingMeasuring = provider.id in pingingProviders && !hasPing,
                     isActive = isActive,
                     isConnecting = isConnectingRow,
                     isError = isErrorRow,
@@ -4199,6 +4194,7 @@ private fun TvServerRow(
     pingValue: Long?,
     showPing: Boolean,
     pingAsIcon: Boolean,
+    isPingMeasuring: Boolean = false,
     isActive: Boolean,
     isConnecting: Boolean,
     isError: Boolean,
@@ -4326,6 +4322,13 @@ private fun TvServerRow(
         }
         when {
             isConnecting -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(d(16f)),
+                    strokeWidth = d(2f),
+                    color = scheme.primary
+                )
+            }
+            isPingMeasuring && !showPing -> {
                 CircularProgressIndicator(
                     modifier = Modifier.size(d(16f)),
                     strokeWidth = d(2f),
