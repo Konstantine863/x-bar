@@ -1,13 +1,18 @@
 package com.xrayclient.app.tv
 
 import android.content.Context
+import com.xrayclient.app.core.AwgConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.Inet4Address
@@ -16,7 +21,9 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.security.SecureRandom
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -33,11 +40,15 @@ object TvSubscriptionShare {
     private const val TAG = "TvSubscriptionShare"
     private const val TOKEN_VALIDITY_MINUTES = 15L
     private const val CONNECTION_TIMEOUT_MS = 5000L
+    private const val MAX_WIRE_BYTES = 64 * 1024
+    private const val MAX_SUBSCRIPTION_CHARS = 48 * 1024
+    private const val RESPONSE_OK = "{\"status\":\"ok\"}\n"
+    private const val RESPONSE_ERROR = "{\"status\":\"error\"}\n"
 
     /** Итог отправки подписки на TV. */
     enum class TransferResult { SUCCESS, UNREACHABLE, REJECTED, ERROR }
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = false }
     private val secureRandom = SecureRandom()
 
     /**
@@ -65,6 +76,78 @@ object TvSubscriptionShare {
         val token: String = ""
     )
 
+    private enum class ShareKind { HTTP_SUBSCRIPTION, AMNEZIA_KEY, AWG_CONFIG }
+
+    private fun classifySubscription(value: String): ShareKind? {
+        if (value.isBlank() || value.length > MAX_SUBSCRIPTION_CHARS || value != value.trim()) return null
+        if (value.any { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }) return null
+        val singleLine = !value.contains('\n') && !value.contains('\r')
+        if (singleLine && (value.startsWith("https://", true) || value.startsWith("http://", true))) {
+            if (value.any { it.isWhitespace() }) return null
+            val uri = runCatching { URI(value) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase()
+            if ((scheme != "http" && scheme != "https") || uri.isOpaque || uri.host.isNullOrBlank()) return null
+            return ShareKind.HTTP_SUBSCRIPTION
+        }
+        if (singleLine && value.startsWith("vpn://")) {
+            if (!value.removePrefix("vpn://").matches(Regex("[A-Za-z0-9+/_=-]+"))) return null
+            return if (AwgConfig.parse(value) != null) ShareKind.AMNEZIA_KEY else null
+        }
+        return if (isValidAwgConfigText(value)) ShareKind.AWG_CONFIG else null
+    }
+
+    /**
+     * Пропускает только настоящую ссылку подписки, ключ AmneziaVPN или текст WireGuard/AmneziaWG
+     * без посторонних строк и неизвестных серверу полей.
+     */
+    internal fun isShareableSubscription(value: String): Boolean =
+        runCatching { classifySubscription(value) != null }.getOrDefault(false)
+
+    private fun isValidAwgConfigText(value: String): Boolean {
+        val normalized = value.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (!normalized.startsWith("[Interface]", ignoreCase = true)) return false
+        val blocks = Regex("\\n[ \\t]*\\n(?=\\[Interface\\])", RegexOption.IGNORE_CASE)
+            .split(normalized).filter { it.isNotBlank() }
+        if (blocks.isEmpty() || blocks.size > 32) return false
+        return blocks.all { block ->
+            val cfg = block.trim()
+            if (AwgConfig.parse(cfg) == null) return@all false
+            var section = ""
+            var interfaceCount = 0
+            var peerCount = 0
+            for (rawLine in cfg.lines()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
+                if (line.startsWith("[")) {
+                    when (line.trim('[', ']').trim().lowercase()) {
+                        "interface" -> { section = "interface"; interfaceCount++ }
+                        "peer" -> { section = "peer"; peerCount++ }
+                        else -> return@all false
+                    }
+                    continue
+                }
+                val separator = line.indexOf('=')
+                if (separator <= 0 || section.isEmpty()) return@all false
+                val key = line.substring(0, separator).trim().lowercase().replace("_", "").replace("-", "")
+                val allowed = when (section) {
+                    "interface" -> key in AWG_INTERFACE_KEYS
+                    "peer" -> key in AWG_PEER_KEYS
+                    else -> false
+                }
+                if (!allowed || line.substring(separator + 1).isBlank()) return@all false
+            }
+            interfaceCount == 1 && peerCount == 1
+        }
+    }
+
+    private val AWG_INTERFACE_KEYS = setOf(
+        "privatekey", "address", "dns", "mtu", "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
+        "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5", "headerprotectionkey",
+        "rekeyaftertime", "rekeytimeout", "rejectaftertime", "keepalivetimeout", "maxhandshakeattempts",
+        "contentpaddingaddition", "randomtrailers", "disablecookies"
+    )
+    private val AWG_PEER_KEYS = setOf("publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive")
+
     /**
      * Генерирует QR-код для TV.
      * Возвращает null если не удалось получить IP-адрес.
@@ -80,7 +163,7 @@ object TvSubscriptionShare {
             val port = 49152 + secureRandom.nextInt(65535 - 49152)
             val token = generateToken()
 
-            android.util.Log.d(TAG, "QR-код сгенерирован: IP=$ip, порт=$port, токен=${token.take(8)}...")
+            android.util.Log.d(TAG, "QR-код сгенерирован: IP=$ip, порт=$port")
 
             QrPayload(
                 ip = ip,
@@ -139,58 +222,40 @@ object TvSubscriptionShare {
             serverSocket.reuseAddress = true
 
             while (!payload.isExpired()) {
+                ensureActive()
                 serverSocket.soTimeout = 1000
                 val socket = try {
                     serverSocket.accept()
                 } catch (e: SocketTimeoutException) {
+                    ensureActive()
                     continue
                 }
                 android.util.Log.d(TAG, "Подключение от ${socket.inetAddress.hostAddress}")
 
                 socket.use { client ->
-                    client.soTimeout = CONNECTION_TIMEOUT_MS.toInt()
-                    val reader = BufferedReader(InputStreamReader(client.getInputStream()))
-                    val writer = OutputStreamWriter(client.getOutputStream())
-                    val jsonLine = try {
-                        reader.readLine()
+                    val writer = OutputStreamWriter(client.getOutputStream(), Charsets.UTF_8)
+                    val jsonLine = runCatching { readRequestLine(client) }.getOrNull()
+                    val received = if (jsonLine == null) null else try {
+                        json.decodeFromString<SubscriptionPayload>(jsonLine)
                     } catch (e: Exception) {
-                        android.util.Log.w(TAG, "Не удалось прочитать данные от телефона", e)
+                        null
+                    }
+                    if (received == null || !tokenMatches(payload.token, received.token) ||
+                        payload.isExpired() || !isShareableSubscription(received.subscriptionUrl)) {
+                        runCatching { writer.write(RESPONSE_ERROR); writer.flush() }
+                        android.util.Log.w(TAG, "Отклонены данные: неверный токен или формат подписки")
                         return@use
                     }
-                    if (jsonLine.isNullOrBlank()) return@use
-
-                    try {
-                        val received = json.decodeFromString<SubscriptionPayload>(jsonLine)
-                        if (received.token != payload.token || payload.isExpired()) {
-                        runCatching {
-                            writer.write("{\"status\":\"error\"}\n")
-                            writer.flush()
-                        }
-                        android.util.Log.w(TAG, "Отклонена подписка: неверный или истёкший токен")
-                            return@use
-                        }
-                        if (received.subscriptionUrl.isBlank()) {
-                        runCatching {
-                            writer.write("{\"status\":\"error\"}\n")
-                            writer.flush()
-                        }
-                        return@use
-                    }
-                    writer.write("{\"status\":\"ok\"}\n")
-                    writer.flush()
-                        android.util.Log.d(TAG, "Подписка получена: ${received.subscriptionUrl}")
-                        onSubscriptionReceived(received.subscriptionUrl)
-                        return@withContext
-                    } catch (e: Exception) {
-                        android.util.Log.e(TAG, "Ошибка валидации подписки", e)
-                        runCatching {
-                            writer.write("{\"status\":\"error\"}\n")
-                            writer.flush()
-                        }
-                    }
+                    if (!runCatching { writer.write(RESPONSE_OK); writer.flush() }.isSuccess) return@use
+                    android.util.Log.d(TAG, "Подписка принята по QR")
+                    onSubscriptionReceived(received.subscriptionUrl)
+                    return@withContext
                 }
             }
+            ensureActive()
             onError("Срок действия кода истёк")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e(TAG, "Ошибка сервера", e)
             onError("Ошибка сервера: ${e.message}")
@@ -198,6 +263,26 @@ object TvSubscriptionShare {
             runCatching { serverSocket?.close() }
         }
     }
+
+    /** Читает один JSON-пакет с жёстким лимитом размера и общим дедлайном на весь запрос. */
+    private fun readRequestLine(socket: Socket): String? {
+        val input: InputStream = socket.getInputStream()
+        val buffer = ByteArrayOutputStream()
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CONNECTION_TIMEOUT_MS)
+        while (true) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0) return null
+            socket.soTimeout = ((remaining + 999_999L) / 1_000_000L).toInt().coerceAtLeast(1)
+            val next = input.read()
+            if (next == -1) return null
+            if (next == '\n'.code) return String(buffer.toByteArray(), Charsets.UTF_8).removeSuffix("\r")
+            if (buffer.size() >= MAX_WIRE_BYTES) return null
+            buffer.write(next)
+        }
+    }
+
+    private fun tokenMatches(expected: String, received: String): Boolean =
+        MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), received.toByteArray(Charsets.UTF_8))
 
     /**
      * Отправляет подписку на TV по TCP.
@@ -290,7 +375,7 @@ object TvSubscriptionShare {
             val token = params["token"]?.takeIf { it.isNotBlank() } ?: return null
             val timestamp = params["ts"]?.toLongOrNull() ?: System.currentTimeMillis()
 
-            android.util.Log.d(TAG, "QR-код распознан: IP=$ip, порт=$port, токен=${token.take(8)}...")
+            android.util.Log.d(TAG, "QR-код распознан: IP=$ip, порт=$port")
 
             QrPayload(
                 ip = ip,

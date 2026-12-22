@@ -1,6 +1,7 @@
 package com.xrayclient.app.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -17,7 +18,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.xrayclient.app.R
@@ -26,8 +29,8 @@ import com.xrayclient.app.tv.TvSubscriptionShare
 import kotlinx.coroutines.launch
 
 /**
- * Экран для отображения QR-кода на TV.
- * Показывает QR-код, который телефон может отсканировать для передачи подписки.
+ * Экран для передачи подписки по QR-коду.
+ * Показывает QR-код, который другое устройство сканирует, чтобы передать подписку сюда.
  */
 @Composable
 fun TvQrDisplayScreen(
@@ -66,7 +69,7 @@ fun TvQrDisplayScreen(
         }
     }
     
-    // Принимаем подписку от телефона, пока экран открыт.
+    // Принимаем подписку от другого устройства, пока экран открыт.
     LaunchedEffect(qrPayload) {
         val payload = qrPayload ?: return@LaunchedEffect
         TvSubscriptionShare.startServerAndReceiveSubscription(
@@ -91,7 +94,10 @@ fun TvQrDisplayScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(if (tvMode) 12.dp else 16.dp)
+            .padding(
+                horizontal = if (tvMode) 12.dp else 16.dp,
+                vertical = if (tvMode) 12.dp else 8.dp,
+            )
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -101,7 +107,7 @@ fun TvQrDisplayScreen(
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(vertical = if (tvMode) 6.dp else 16.dp)
+            modifier = Modifier.padding(vertical = if (tvMode) 6.dp else 4.dp)
         )
         
         // Подзаголовок
@@ -110,7 +116,7 @@ fun TvQrDisplayScreen(
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(bottom = if (tvMode) 8.dp else 24.dp)
+            modifier = Modifier.padding(bottom = 8.dp)
         )
         
         when {
@@ -165,19 +171,20 @@ fun TvQrDisplayScreen(
                 
                 // Информация о подключении
                 Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = if (tvMode) 0.dp else 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(if (tvMode) 10.dp else 16.dp)
+                            .padding(
+                                horizontal = if (tvMode) 10.dp else 16.dp,
+                                vertical = if (tvMode) 10.dp else 4.dp,
+                            )
                     ) {
                         Text(
-                            text = "IP-адрес TV: ${payload.ip}",
+                            text = "IP-адрес устройства: ${payload.ip}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -194,20 +201,21 @@ fun TvQrDisplayScreen(
                     }
                 }
                 
-                Spacer(modifier = Modifier.height(if (tvMode) 8.dp else 24.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 
                 // QR-код
                 Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = if (tvMode) 0.dp else 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(if (tvMode) 10.dp else 24.dp),
+                            .padding(
+                                horizontal = if (tvMode) 10.dp else 16.dp,
+                                vertical = if (tvMode) 10.dp else 4.dp,
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
@@ -217,11 +225,11 @@ fun TvQrDisplayScreen(
                             textAlign = TextAlign.Center
                         )
                         
-                        Spacer(modifier = Modifier.height(if (tvMode) 8.dp else 16.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         
                         // Отображаем QR-код на белой непрозрачной подложке ровно под QR, со скруглёнными краями.
                         // Размер QR = внутренний размер подложки (подложка = QR + поля 12dp).
-                        val qrSize = if (tvMode) 236.dp else 300.dp
+                        val qrSize = if (tvMode) 236.dp else 240.dp
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(if (tvMode) 16.dp else 20.dp))
@@ -235,26 +243,40 @@ fun TvQrDisplayScreen(
                             )
                         }
                         
-                        Spacer(modifier = Modifier.height(if (tvMode) 10.dp else 16.dp))
+                        Spacer(modifier = Modifier.height(if (tvMode) 10.dp else 8.dp))
                         
                         Text(
-                            text = "Отсканируйте этот QR-код с телефона,\nчтобы передать подписку на TV",
+                            text = "Отсканируйте этот QR-код на телефоне-отправителе,\nчтобы передать подписку на это устройство",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.share_same_wifi),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center
                         )
                     }
                 }
                 
-                Spacer(modifier = Modifier.height(if (tvMode) 8.dp else 24.dp))
-                
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                ) {
+                    Text(
+                        text = stringResource(R.string.share_same_wifi),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            lineHeight = 24.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
                 Button(
                     onClick = onBack,
                     modifier = Modifier.fillMaxWidth()
