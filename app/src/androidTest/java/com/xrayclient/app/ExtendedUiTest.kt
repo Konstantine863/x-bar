@@ -183,7 +183,8 @@ class ExtendedUiTest {
                     assertNotNull("Не найден раздел настроек «$header»", headerObject)
                     headerObject!!.click()
                     device.waitForIdle(300)
-                    if (ensureVisibleText(content, timeoutMs = 6_000) != null) break
+                    // На медленном эмуляторе раскрытый раздел может несколько секунд доезжать в кадр.
+                    if (ensureVisibleText(content, timeoutMs = 20_000) != null) break
                     if (++attempt >= 2) throw AssertionError(
                         "Раздел «$header» не раскрылся: не появился «$content» (2 клика)",
                     )
