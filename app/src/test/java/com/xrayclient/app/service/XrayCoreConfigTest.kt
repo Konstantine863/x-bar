@@ -495,6 +495,77 @@ class XrayCoreConfigTest {
         assertSame("not json", XrayCore.applyMux("not json", provider = null))
     }
 
+    @Test
+    fun `applyMux keeps existing mux and skips xhttp outbounds`() {
+        val config = """
+            {"outbounds":[
+              {"tag":"custom","protocol":"vless","mux":{"enabled":false,"concurrency":3},"streamSettings":{}},
+              {"tag":"xhttp","protocol":"vless","streamSettings":{"network":"xhttp"}},
+              {"tag":"splithttp","protocol":"vless","streamSettings":{"network":"splithttp"}},
+              {"tag":"plain","protocol":"vless","streamSettings":{"network":"tcp"}}
+            ]}
+        """.trimIndent()
+        val outbounds = parse(XrayCore.applyMux(config, provider = null))
+            .arr("outbounds").map { it.jsonObject }
+
+        val customMux = outbounds[0].obj("mux")
+        assertFalse(customMux.bool("enabled"))
+        assertEquals(3, customMux.num("concurrency"))
+        assertFalse(outbounds[1].hasKey("mux"))
+        assertFalse(outbounds[2].hasKey("mux"))
+        assertTrue(outbounds[3].obj("mux").bool("enabled"))
+    }
+
+    // ---------- buildMultiConfig ----------
+
+    @Test
+    fun `buildMultiConfig routes each socks inbound to its own node`() {
+        val config = parse(
+            XrayCore.buildMultiConfig(
+                servers = listOf(
+                    server(name = "one", address = "one.example.com"),
+                    server(name = "two", address = "two.example.com", port = 8443),
+                ),
+                ports = listOf(15001, 15002),
+            )
+        )
+
+        val inbounds = config.arr("inbounds").map { it.jsonObject }
+        assertEquals(listOf("ping-in-0", "ping-in-1"), inbounds.map { it.str("tag") })
+        assertEquals(listOf(15001, 15002), inbounds.map { it.num("port") })
+        assertTrue(inbounds.all { it.str("listen") == "127.0.0.1" && it.str("protocol") == "socks" })
+
+        val outbounds = config.arr("outbounds").map { it.jsonObject }
+        assertEquals(listOf("ping-out-0", "ping-out-1"), outbounds.map { it.str("tag") })
+        val first = outbounds[0].obj("settings").arr("vnext")[0].jsonObject
+        val second = outbounds[1].obj("settings").arr("vnext")[0].jsonObject
+        assertEquals("one.example.com", first.str("address"))
+        assertEquals(443, first.num("port"))
+        assertEquals("two.example.com", second.str("address"))
+        assertEquals(8443, second.num("port"))
+
+        val rules = config.obj("routing").arr("rules").map { it.jsonObject }
+        assertEquals(2, rules.size)
+        rules.forEachIndexed { index, rule ->
+            assertEquals("field", rule.str("type"))
+            assertEquals(listOf("ping-in-$index"), rule.arr("inboundTag").map { it.jsonPrimitive.content })
+            assertEquals("ping-out-$index", rule.str("outboundTag"))
+        }
+    }
+
+    @Test
+    fun `buildMultiConfig rejects empty or mismatched nodes and ports`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            XrayCore.buildMultiConfig(emptyList(), emptyList())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            XrayCore.buildMultiConfig(listOf(server()), listOf(15001, 15002))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            XrayCore.buildMultiConfig(listOf(server(name = "one"), server(name = "two")), listOf(15001))
+        }
+    }
+
     // ---------- applyLocalSettings ----------
 
     @Test
