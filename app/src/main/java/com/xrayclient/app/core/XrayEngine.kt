@@ -14,6 +14,7 @@ import java.net.Socket
 private const val SOCKS_PORT = 10808
 private const val SOCKS_TIMEOUT_MS = 5000L
 private const val TAG = "XrayEngine"
+private val XRAY_INIT_LOCK = Any()
 
 /**
  * Управление встроенным xray-core (libv2ray.aar).
@@ -65,7 +66,7 @@ class XrayEngine(private val socksPort: Int = SOCKS_PORT) {
 
         if (geoDir != null) {
             try {
-                Libv2ray.initCoreEnv(geoDir, "")
+                synchronized(XRAY_INIT_LOCK) { Libv2ray.initCoreEnv(geoDir, "") }
                 AppLog.d(TAG, "[XRAY] initCoreEnv($geoDir) — geoip/geosite из assets")
             } catch (t: Throwable) {
                 AppLog.e(TAG, "[XRAY] initCoreEnv не удался", t)

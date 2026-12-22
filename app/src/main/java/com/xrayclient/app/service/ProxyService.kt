@@ -533,12 +533,10 @@ class ProxyService : VpnService() {
                     exitIpAtMs = 0L
                     exitIpRefreshing = false
                     scope.launch {
-                        // ядро принимает SOCKS не мгновенно после CONNECTED — даём ему пару секунд,
-                        // иначе первые попытки рвутся на handshake/EOF
-                        delay(4_000)
-                        refreshExitIp(gen, settings.socksPort)
-                        if (gen == generation && exitIp == null) {
-                            delay(8_000)
+                        // ядро уже готово к CONNECTED — пробуем получить IP сразу, дальше повторяем раз в 5 секунд
+                        repeat(3) { attempt ->
+                            if (gen != generation || exitIp != null) return@launch
+                            if (attempt > 0) delay(EXIT_IP_RETRY_DELAY_MS)
                             refreshExitIp(gen, settings.socksPort)
                         }
                     }
@@ -641,10 +639,9 @@ class ProxyService : VpnService() {
         updateNotification(notificationText())
         // В AmneziaWG нет локального SOCKS: внешний адрес узнаём напрямую через TUN.
         scope.launch {
-            delay(2_500)
-            refreshExitIp(gen, 0, useSocks = false)
-            if (gen == generation && exitIp == null) {
-                delay(8_000)
+            repeat(4) { attempt ->
+                if (gen != generation || exitIp != null) return@launch
+                if (attempt > 0) delay(EXIT_IP_RETRY_DELAY_MS)
                 refreshExitIp(gen, 0, useSocks = false)
             }
         }
@@ -1322,62 +1319,65 @@ class ProxyService : VpnService() {
         return parts.joinToString("\n")
     }
 
-    /** Внешний IP берём через туннель: сразу после подключения и дальше раз в 5 минут. */
-    private fun refreshExitIp(gen: Int, socksPort: Int, useSocks: Boolean = true) {
+    /** Внешний IP берём через туннель: сразу после подключения (параллельно все проверки) и дальше раз в 5 минут. */
+    private suspend fun refreshExitIp(gen: Int, socksPort: Int, useSocks: Boolean = true) {
         val now = System.currentTimeMillis()
         if (exitIp != null && now - exitIpAtMs < IP_REFRESH_MS) return
         if (exitIpRefreshing) return
         exitIpRefreshing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val proxy = if (useSocks) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)) else null
-            var lastError: Throwable? = null
-            try {
-                // Только через SOCKS: TUN не перехватывает трафик самого VPN-приложения,
-                // поэтому «обычный» запрос вернул бы адрес провайдера, а не узла.
-                for (url in IP_CHECK_URLS) {
-                    if (gen != generation) return@launch
-                    var connection: HttpURLConnection? = null
-                    try {
-                        val conn = (if (proxy != null) URL(url).openConnection(proxy) else URL(url).openConnection())
-                            as? HttpURLConnection
-                            ?: throw IllegalStateException("URL не HTTP(S)")
-                        connection = conn
-                        conn.requestMethod = "GET"
-                        conn.instanceFollowRedirects = true
-                        conn.connectTimeout = 6_000
-                        conn.readTimeout = 6_000
-                        conn.setRequestProperty("User-Agent", "Xray/3.5.0")
-                        conn.setRequestProperty("Accept", "text/plain, */*")
-                        val raw = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.trim()
-                        val value = raw.takeIf { it.length in 7..15 && it.count { c -> c == '.' } == 3 }
-                            ?: IPV4_REGEX.find(raw)?.value
-                        if (value != null) {
-                            if (gen == generation) {
-                                exitIp = value
-                                exitIpAtMs = System.currentTimeMillis()
-                                AppLog.i(TAG, "[IP] внешний адрес: $value (источник ${URL(url).host})")
-                                updateNotification(notificationText())
-                            }
-                            return@launch
-                        }
+        val proxy = if (useSocks) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)) else null
+        val results = kotlinx.coroutines.channels.Channel<Pair<String, String>?>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val jobs = IP_CHECK_URLS.map { url ->
+            scope.launch(Dispatchers.IO) {
+                var connection: HttpURLConnection? = null
+                try {
+                    val conn = (if (proxy != null) URL(url).openConnection(proxy) else URL(url).openConnection())
+                        as? HttpURLConnection ?: throw IllegalStateException("URL не HTTP(S)")
+                    connection = conn
+                    conn.requestMethod = "GET"
+                    conn.instanceFollowRedirects = true
+                    conn.connectTimeout = 4_000
+                    conn.readTimeout = 4_000
+                    conn.setRequestProperty("User-Agent", "Xray/3.5.0")
+                    conn.setRequestProperty("Accept", "text/plain, */*")
+                    val raw = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }.trim()
+                    val value = raw.takeIf { it.length in 7..15 && it.count { c -> c == '.' } == 3 }
+                        ?: IPV4_REGEX.find(raw)?.value
+                    if (value != null) {
+                        results.trySend(URL(url).host to value)
+                    } else {
                         AppLog.w(TAG, "[IP] ${URL(url).host}: ответ не похож на IP: ${raw.take(120)}")
-                    } catch (t: Throwable) {
-                        lastError = t
-                        AppLog.w(
-                            TAG,
-                            "[IP] ${URL(url).host} через SOCKS: ${t.javaClass.simpleName}: ${t.message}"
-                        )
-                    } finally {
-                        connection?.disconnect()
+                        results.trySend(null)
                     }
+                } catch (t: Throwable) {
+                    AppLog.w(TAG, "[IP] ${URL(url).host} через SOCKS: ${t.javaClass.simpleName}: ${t.message}")
+                    results.trySend(null)
+                } finally {
+                    connection?.disconnect()
                 }
-                AppLog.w(
-                    TAG,
-                    "[IP] не удалось получить внешний адрес: ${lastError?.javaClass?.simpleName}: ${lastError?.message}"
-                )
-            } finally {
-                exitIpRefreshing = false
             }
+        }
+        try {
+            var remaining = jobs.size
+            var found: Pair<String, String>? = null
+            while (remaining > 0 && found == null) {
+                val result = results.receive()
+                remaining--
+                if (result != null) found = result
+            }
+            if (gen == generation) {
+                if (found != null) {
+                    exitIp = found.second
+                    exitIpAtMs = System.currentTimeMillis()
+                    AppLog.i(TAG, "[IP] внешний адрес: ${found.second} (источник ${found.first})")
+                    updateNotification(notificationText())
+                } else {
+                    AppLog.w(TAG, "[IP] не удалось получить внешний адрес: все проверки завершились ошибкой")
+                }
+            }
+        } finally {
+            jobs.forEach { it.cancel() }
+            exitIpRefreshing = false
         }
     }
 
@@ -1447,6 +1447,7 @@ class ProxyService : VpnService() {
         )
         private val IPV4_REGEX = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}\b""")
         private const val IP_REFRESH_MS = 5 * 60_000L
+        private const val EXIT_IP_RETRY_DELAY_MS = 5_000L
         private const val DEFAULT_HTTP_PORT = 10809
         private const val DEFAULT_DNS_PORT = 10853
         private const val DEFAULT_MUX_CONCURRENCY = 8

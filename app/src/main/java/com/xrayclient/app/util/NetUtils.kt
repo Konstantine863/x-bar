@@ -4,12 +4,17 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
+import java.util.concurrent.Executors
 
 private const val TAG = "Ping"
 private const val DEFAULT_TIMEOUT_MS = 1500
@@ -21,6 +26,12 @@ private const val SOCKS_PORT = 10808
  * Для TLS/xhttp/grpc этого достаточно, чтобы отличить живой узел от мёртвого.
  */
 object NetPing {
+
+    // HttpURLConnection блокирующий: обычный Dispatchers.IO даёт всего 64 потока,
+    // поэтому для массового пинга узлов нужен собственный пул.
+    private val probeDispatcher = Executors.newFixedThreadPool(384) { runnable ->
+        Thread(runnable, "xbar-ping-probe").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 
     /**
      * Латентность в миллисекундах или null, если соединение не установилось.
@@ -82,6 +93,89 @@ object NetPing {
                 }
             )
         }
+
+    /**
+     * Полный HTTP GET/HEAD через SOCKS (socksPort != null) или напрямую/через активный VPN.
+     * Возвращает время от начала запроса до получения ответа сайта (мс) или null при ошибке.
+     * mode: "double" — два независимых замера и минимум; "keepalive" — второй запрос по
+     * переиспользуемому соединению; иначе один запрос.
+     */
+    suspend fun httpProbe(
+        url: String,
+        method: String = "GET",
+        socksPort: Int? = null,
+        timeoutMs: Int = 5000,
+        mode: String = "double",
+        label: String = if (socksPort != null) "через SOCKS $socksPort" else "через VPN"
+    ): Long? = withContext(probeDispatcher) {
+        val m = if (method.equals("HEAD", ignoreCase = true)) "HEAD" else "GET"
+        val ms = when (mode) {
+            "keepalive" -> {
+                val first = requestOnce(url, m, socksPort, timeoutMs, keepAlive = true)
+                if (first == null) null
+                else requestOnce(url, m, socksPort, timeoutMs, keepAlive = true) ?: first
+            }
+            "double" -> coroutineScope {
+                listOf(
+                    async(probeDispatcher) { requestOnce(url, m, socksPort, timeoutMs, keepAlive = false) },
+                    async(probeDispatcher) { requestOnce(url, m, socksPort, timeoutMs, keepAlive = false) }
+                ).awaitAll().filterNotNull().minOrNull()
+            }
+            else -> requestOnce(url, m, socksPort, timeoutMs, keepAlive = false)
+        }
+        if (ms != null) {
+            AppLog.d(TAG, "$m $url -> ${ms}мс ($label)")
+        } else {
+            AppLog.d(TAG, "$m $url -> недоступен ($label)")
+        }
+        ms
+    }
+
+    private fun requestOnce(
+        url: String,
+        method: String,
+        socksPort: Int?,
+        timeoutMs: Int,
+        keepAlive: Boolean
+    ): Long? {
+        var connection: HttpURLConnection? = null
+        return try {
+            val started = System.currentTimeMillis()
+            val proxy = socksPort?.let {
+                Proxy(Proxy.Type.SOCKS, InetSocketAddress(SOCKS_HOST, it))
+            } ?: Proxy.NO_PROXY
+            val conn = URL(url).openConnection(proxy) as? HttpURLConnection ?: return null
+            connection = conn
+            conn.requestMethod = method
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.setRequestProperty("User-Agent", "xray")
+            conn.setRequestProperty("Accept", "*/*")
+            conn.setRequestProperty("Connection", if (keepAlive) "keep-alive" else "close")
+            val code = conn.responseCode
+            if (code <= 0) return null
+            if (method == "GET") {
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.use { input ->
+                    val buf = ByteArray(4096)
+                    var total = 0
+                    while (total < 65_536) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                    }
+                }
+            }
+            System.currentTimeMillis() - started
+        } catch (t: Throwable) {
+            AppLog.d(TAG, "$method $url ошибка: ${t.javaClass.simpleName}: ${t.message}")
+            null
+        } finally {
+            if (!keepAlive) connection?.disconnect()
+        }
+    }
 
     /** HTTP HEAD напрямую (без прокси): латентность в мс или null, если запрос не прошёл. */
     suspend fun httpHeadLatency(url: String, timeoutMs: Int = 5000): Long? =
