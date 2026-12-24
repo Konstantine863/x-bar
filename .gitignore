@@ -53,6 +53,7 @@ Thumbs.db
 /.git-sha1/
 /README-AVK.md
 /design/
+/renders/
 /tools/
 *.bak
 *.broken
