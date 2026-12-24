@@ -3,8 +3,24 @@ package com.xrayclient.app.ui.theme
 import androidx.annotation.StringRes
 import com.xrayclient.app.R
 
+enum class ThemeCategory(@StringRes val titleRes: Int) {
+    ALL(R.string.theme_category_all),
+    NEW_YEAR(R.string.theme_category_new_year),
+    SUMMER(R.string.theme_category_summer),
+    AUTUMN(R.string.theme_category_autumn),
+}
+
 object ThemeManager {
     const val THEME_KEY = "theme_name"
+    /** Ревизия однократного перехода на новогоднюю тему по умолчанию. */
+    const val THEME_DEFAULT_REVISION = 1
+    val defaultTheme: XrayTheme = XrayNewYearRetro
+
+    /** @return тема и нужно ли сохранить её как результат однократной миграции. */
+    fun resolveTheme(storedName: String?, savedRevision: Int): Pair<String, Boolean> {
+        val migrate = savedRevision < THEME_DEFAULT_REVISION
+        return if (migrate) defaultTheme.name to true else (storedName ?: defaultTheme.name) to false
+    }
 
     private val allThemes = listOf(
         XrayPurple,
@@ -30,10 +46,51 @@ object ThemeManager {
         XrayKhaki,
         XrayAurora,
         XrayCherry,
-        XrayFog
+        XrayFog,
+        XrayNewYearMoroz,
+        XrayNewYearGinger,
+        XrayNewYearRetro,
+        XrayNewYearAurora,
+        XrayNewYearBauble,
+        XrayNewYearMorning,
+    )
+
+    private val newYearNames = listOf(
+        XrayNewYearMoroz.name,
+        XrayNewYearGinger.name,
+        XrayNewYearRetro.name,
+        XrayNewYearAurora.name,
+        XrayNewYearBauble.name,
+        XrayNewYearMorning.name,
+    )
+
+    private val summerNames = setOf(
+        XrayOcean.name, XrayForest.name, XraySunset.name, XrayDesert.name,
+        XrayRose.name, XrayLavender.name, XrayEmerald.name, XraySakura.name,
+        XraySeaWave.name, XrayMandarin.name,
+    )
+
+    private val autumnNames = setOf(
+        XraySunset.name, XrayEmber.name, XrayTerracotta.name, XrayCopper.name,
+        XrayMandarin.name, XrayKhaki.name, XrayCherry.name,
     )
 
     fun getAllThemes(): List<XrayTheme> = allThemes
+
+    fun themesFor(category: ThemeCategory): List<XrayTheme> = when (category) {
+        ThemeCategory.ALL -> allThemes
+        ThemeCategory.NEW_YEAR -> newYearNames.mapNotNull(::getThemeByName)
+        ThemeCategory.SUMMER -> allThemes.filter { it.name in summerNames }
+        ThemeCategory.AUTUMN -> allThemes.filter { it.name in autumnNames }
+    }
+
+    /** Категория для открытия списка на текущей теме; старые темы без сезона остаются во «Все». */
+    fun categoryOf(themeName: String): ThemeCategory = when (themeName) {
+        in newYearNames -> ThemeCategory.NEW_YEAR
+        in summerNames -> ThemeCategory.SUMMER
+        in autumnNames -> ThemeCategory.AUTUMN
+        else -> ThemeCategory.ALL
+    }
 
     fun getThemeByName(name: String): XrayTheme? {
         return allThemes.find { it.name == name }
@@ -66,6 +123,12 @@ object ThemeManager {
         XrayAurora.name -> R.string.theme_aurora
         XrayCherry.name -> R.string.theme_cherry
         XrayFog.name -> R.string.theme_fog
+        XrayNewYearMoroz.name -> R.string.theme_newyear_moroz
+        XrayNewYearGinger.name -> R.string.theme_newyear_ginger
+        XrayNewYearRetro.name -> R.string.theme_newyear_retro
+        XrayNewYearAurora.name -> R.string.theme_newyear_aurora
+        XrayNewYearBauble.name -> R.string.theme_newyear_bauble
+        XrayNewYearMorning.name -> R.string.theme_newyear_morning
         else -> null
     }
 }

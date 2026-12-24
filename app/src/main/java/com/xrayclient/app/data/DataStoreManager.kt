@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.xrayclient.app.core.XrayBackend
 import com.xrayclient.app.model.Provider
 import com.xrayclient.app.model.Server
+import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.ui.tv.TvMode
 import com.xrayclient.app.ui.tv.TvModeSetting
 import com.xrayclient.app.util.AppLog
@@ -44,6 +45,7 @@ class DataStoreManager(
 private val NOTIF_IP_KEY = booleanPreferencesKey("notif_ip")
         private val VPN_MODE_KEY = booleanPreferencesKey("vpn_mode")
         private val THEME_KEY = stringPreferencesKey("theme")
+        private val THEME_REVISION_KEY = intPreferencesKey("theme_seasonal_revision")
     private val VERBOSE_LOGGING_KEY = booleanPreferencesKey("verbose_logging")
         private val BACKGROUND_MODE_KEY = stringPreferencesKey("background_mode")
         private val BACKGROUND_URI_KEY = stringPreferencesKey("background_uri")
@@ -53,10 +55,16 @@ private val NOTIF_IP_KEY = booleanPreferencesKey("notif_ip")
         private val BACKGROUND_IMAGE_OFFSET_X_KEY = stringPreferencesKey("background_image_offset_x")
         private val BACKGROUND_IMAGE_OFFSET_Y_KEY = stringPreferencesKey("background_image_offset_y")
         private val BACKGROUND_IMAGE_ROTATION_KEY = stringPreferencesKey("background_image_rotation")
+    private val USAGE_STATS_ENABLED_KEY = booleanPreferencesKey("usage_stats_enabled")
+    private val USAGE_STATS_MODE_KEY = stringPreferencesKey("usage_stats_mode")
     private val FONT_SCALE_KEY = stringPreferencesKey("font_scale")
     private val TEXT_COLOR_KEY = stringPreferencesKey("text_color")
     private val MENU_TEXT_COLOR_KEY = stringPreferencesKey("menu_text_color")
-        private val BACKGROUND_BLUR_KEY = booleanPreferencesKey("background_blur")
+    private val BACKGROUND_BLUR_KEY = booleanPreferencesKey("background_blur")
+    private val BACKGROUND_ANIMATION_ENABLED_KEY = booleanPreferencesKey("background_animation_enabled")
+    private val BACKGROUND_ANIMATION_SPEED_KEY = stringPreferencesKey("background_animation_speed")
+    /** Пустая строка — встроенная палитра; иначе — ARGB единственного настраиваемого цвета. */
+    private val BACKGROUND_ANIMATION_COLOR_KEY = stringPreferencesKey("background_animation_color")
         private val PING_MODE_KEY = stringPreferencesKey("ping_mode")
         private val PING_METHOD_KEY = stringPreferencesKey("ping_method")
         private val PING_VIAPROXY_KEY = stringPreferencesKey("ping_viaproxy_mode")
@@ -116,7 +124,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         private val DEV_FORCE_BANNER_KEY = booleanPreferencesKey("dev_force_banner")
         private val DEV_FORCE_UPDATE_BUTTON_KEY = booleanPreferencesKey("dev_force_update_button")
         private val DEV_SHOW_MODEL_PROCESS_KEY = booleanPreferencesKey("dev_show_model_process")
-        private const val DEFAULT_THEME = "Фиолетовый"
+        private val DEFAULT_THEME = ThemeManager.defaultTheme.name
         const val DEFAULT_BACKGROUND_MODE = "default"
         const val DEFAULT_BACKGROUND_URI = ""
         const val DEFAULT_BACKGROUND_DIM = 0.45f
@@ -124,6 +132,8 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         const val DEFAULT_BACKGROUND_IMAGE_OPACITY = 1f
         const val DEFAULT_BACKGROUND_IMAGE_SCALE = 1f
         const val DEFAULT_BACKGROUND_IMAGE_ROTATION = 0f
+        const val DEFAULT_BACKGROUND_ANIMATION_ENABLED = true
+        const val DEFAULT_BACKGROUND_ANIMATION_SPEED = 1f
         private const val DEFAULT_PING_MODE = "group"
         private const val DEFAULT_SORT_TYPE = "without"
         const val DEFAULT_PING_METHOD = "proxy-head"
@@ -237,7 +247,10 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
 
     suspend fun saveTheme(name: String) {
         AppLog.d(TAG, "saveTheme(\"$name\")")
-        context.dataStore.edit { it[THEME_KEY] = name }
+        context.dataStore.edit {
+            it[THEME_KEY] = name
+            it[THEME_REVISION_KEY] = ThemeManager.THEME_DEFAULT_REVISION
+        }
     }
 
     suspend fun saveVerboseLogging(enabled: Boolean) {
@@ -251,9 +264,22 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
     }
 
     suspend fun loadTheme(): String {
-        val stored = context.dataStore.data.first()[THEME_KEY]
-        val value = stored ?: DEFAULT_THEME
-        AppLog.d(TAG, "loadTheme -> \"$value\"${if (stored == null) " (default)" else ""}")
+        val prefs = context.dataStore.data.first()
+        // Один раз после обновления ставим «Ретро-открытку» даже тем, кто раньше выбирал другую тему.
+        // Дальнейший выбор пользователя сохраняется: ревизия не меняется.
+        val (value, migrated) = ThemeManager.resolveTheme(
+            prefs[THEME_KEY],
+            prefs[THEME_REVISION_KEY] ?: 0
+        )
+        if (migrated) {
+            context.dataStore.edit {
+                it[THEME_KEY] = value
+                it[THEME_REVISION_KEY] = ThemeManager.THEME_DEFAULT_REVISION
+            }
+            AppLog.i(TAG, "loadTheme -> \"$value\" (новая тема по умолчанию)")
+        } else {
+            AppLog.d(TAG, "loadTheme -> \"$value\"${if (prefs[THEME_KEY] == null) " (default)" else ""}")
+        }
         return value
     }
 
@@ -377,6 +403,28 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
     suspend fun loadBackgroundImageRotation(): Float = stringPref(
         BACKGROUND_IMAGE_ROTATION_KEY, "0.0"
     ).toFloatOrNull()?.coerceIn(-180f, 180f) ?: 0f
+
+    suspend fun saveBackgroundAnimationEnabled(enabled: Boolean) = saveBoolPref(BACKGROUND_ANIMATION_ENABLED_KEY, enabled)
+    suspend fun loadBackgroundAnimationEnabled(): Boolean = boolPref(BACKGROUND_ANIMATION_ENABLED_KEY, DEFAULT_BACKGROUND_ANIMATION_ENABLED)
+    suspend fun saveBackgroundAnimationSpeed(speed: Float) = saveStringPref(
+        BACKGROUND_ANIMATION_SPEED_KEY, speed.coerceIn(com.xrayclient.app.ui.theme.MIN_ANIMATION_SPEED, com.xrayclient.app.ui.theme.MAX_ANIMATION_SPEED).toString())
+    suspend fun loadBackgroundAnimationSpeed(): Float = stringPref(
+        BACKGROUND_ANIMATION_SPEED_KEY, DEFAULT_BACKGROUND_ANIMATION_SPEED.toString()
+    ).toFloatOrNull()?.coerceIn(com.xrayclient.app.ui.theme.MIN_ANIMATION_SPEED, com.xrayclient.app.ui.theme.MAX_ANIMATION_SPEED) ?: DEFAULT_BACKGROUND_ANIMATION_SPEED
+    suspend fun saveBackgroundAnimationColor(argb: Int?) = saveStringPref(
+        BACKGROUND_ANIMATION_COLOR_KEY, argb?.let { (it or 0xFF000000.toInt()).toString() }.orEmpty())
+    suspend fun loadBackgroundAnimationColor(): Int? = stringPref(BACKGROUND_ANIMATION_COLOR_KEY, "")
+        .toIntOrNull()?.let { it or 0xFF000000.toInt() }
+
+    suspend fun loadUsageStatsEnabled(): Boolean = boolPref(USAGE_STATS_ENABLED_KEY, false)
+
+    suspend fun saveUsageStatsEnabled(enabled: Boolean) = saveBoolPref(USAGE_STATS_ENABLED_KEY, enabled)
+
+    suspend fun loadUsageStatsMode(): String = stringPref(USAGE_STATS_MODE_KEY, "simple")
+
+    suspend fun saveUsageStatsMode(mode: String) {
+        saveStringPref(USAGE_STATS_MODE_KEY, if (mode == "detailed") "detailed" else "simple")
+    }
 
     suspend fun savePingMode(mode: String) {
         AppLog.d(TAG, "savePingMode(\"$mode\")")
@@ -1032,7 +1080,12 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             BACKGROUND_IMAGE_SCALE_KEY.name to loadBackgroundImageScale().toString(),
             BACKGROUND_IMAGE_OFFSET_X_KEY.name to loadBackgroundImageOffsetX().toString(),
             BACKGROUND_IMAGE_OFFSET_Y_KEY.name to loadBackgroundImageOffsetY().toString(),
-            BACKGROUND_IMAGE_ROTATION_KEY.name to loadBackgroundImageRotation().toString(),
+        BACKGROUND_IMAGE_ROTATION_KEY.name to loadBackgroundImageRotation().toString(),
+        BACKGROUND_ANIMATION_ENABLED_KEY.name to loadBackgroundAnimationEnabled().toString(),
+        BACKGROUND_ANIMATION_SPEED_KEY.name to loadBackgroundAnimationSpeed().toString(),
+        BACKGROUND_ANIMATION_COLOR_KEY.name to loadBackgroundAnimationColor()?.toString().orEmpty(),
+            USAGE_STATS_ENABLED_KEY.name to loadUsageStatsEnabled().toString(),
+            USAGE_STATS_MODE_KEY.name to loadUsageStatsMode(),
             FONT_SCALE_KEY.name to loadFontScale().toString(),
             TEXT_COLOR_KEY.name to loadTextColor().toString(),
             MENU_TEXT_COLOR_KEY.name to loadMenuTextColor().toString(),
@@ -1126,6 +1179,14 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             BACKGROUND_IMAGE_OFFSET_X_KEY.name -> saveBackgroundImageOffsetX(raw.toFloatOrNull() ?: return false)
             BACKGROUND_IMAGE_OFFSET_Y_KEY.name -> saveBackgroundImageOffsetY(raw.toFloatOrNull() ?: return false)
             BACKGROUND_IMAGE_ROTATION_KEY.name -> saveBackgroundImageRotation(raw.toFloatOrNull() ?: return false)
+            BACKGROUND_ANIMATION_ENABLED_KEY.name -> saveBackgroundAnimationEnabled(raw.toBooleanStrictOrNull() ?: return false)
+            BACKGROUND_ANIMATION_SPEED_KEY.name -> saveBackgroundAnimationSpeed(raw.toFloatOrNull() ?: return false)
+            BACKGROUND_ANIMATION_COLOR_KEY.name -> {
+                val argb = if (raw.isBlank()) null else raw.toIntOrNull() ?: return false
+                saveBackgroundAnimationColor(argb)
+            }
+            USAGE_STATS_ENABLED_KEY.name -> saveUsageStatsEnabled(raw.toBooleanStrictOrNull() ?: return false)
+            USAGE_STATS_MODE_KEY.name -> saveUsageStatsMode(raw)
             FONT_SCALE_KEY.name -> saveFontScale(raw.toFloatOrNull() ?: return false)
             TEXT_COLOR_KEY.name -> saveTextColor(raw.toIntOrNull() ?: return false)
             MENU_TEXT_COLOR_KEY.name -> saveMenuTextColor(raw.toIntOrNull() ?: return false)
@@ -1169,6 +1230,4 @@ private val LOG_RETENTION_DAYS_KEY = intPreferencesKey("log_retention_days")
 private val FRAGMENT_PACKETS_KEY = stringPreferencesKey("tunnel_fragment_packets")
 private val FRAGMENT_LENGTH_KEY = stringPreferencesKey("tunnel_fragment_length")
 private val FRAGMENT_INTERVAL_KEY = stringPreferencesKey("tunnel_fragment_interval")
-
-
 

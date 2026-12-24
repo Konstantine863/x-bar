@@ -46,6 +46,7 @@ import com.xrayclient.app.ui.screens.QRScannerScreen
 import com.xrayclient.app.ui.screens.ServerListScreen
 import com.xrayclient.app.ui.screens.TvQrDisplayScreen
 import com.xrayclient.app.ui.screens.SettingsScreen
+import com.xrayclient.app.ui.screens.UsageStatsScreen
 import com.xrayclient.app.ui.tv.LocalTvMode
 import com.xrayclient.app.ui.tv.TvMode
 import com.xrayclient.app.ui.tv.TvModeSetting
@@ -70,7 +71,7 @@ class MainActivity : ComponentActivity() {
 
     private data class InitialAppearance(
         val darkMode: Boolean = false,
-        val themeName: String = ThemeManager.getAllThemes().first().name,
+        val themeName: String = ThemeManager.defaultTheme.name,
         val fontScale: Float = 1f,
         val textColor: Int? = null,
         val menuTextColor: Int? = null,
@@ -84,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 darkMode = dataStoreManager.loadDarkMode(),
                 themeName = dataStoreManager.loadTheme()
                     .takeIf { ThemeManager.getThemeByName(it) != null }
-                    ?: ThemeManager.getAllThemes().first().name,
+                    ?: ThemeManager.defaultTheme.name,
                 fontScale = dataStoreManager.loadFontScale(),
                 textColor = dataStoreManager.loadTextColor().takeIf { it != -1 },
                 menuTextColor = dataStoreManager.loadMenuTextColor().takeIf { it != -1 },
@@ -97,7 +98,10 @@ class MainActivity : ComponentActivity() {
                     imageScale = dataStoreManager.loadBackgroundImageScale(),
                     imageOffsetX = dataStoreManager.loadBackgroundImageOffsetX(),
                     imageOffsetY = dataStoreManager.loadBackgroundImageOffsetY(),
-                    imageRotation = dataStoreManager.loadBackgroundImageRotation()
+                    imageRotation = dataStoreManager.loadBackgroundImageRotation(),
+                    animationEnabled = dataStoreManager.loadBackgroundAnimationEnabled(),
+                    animationSpeed = dataStoreManager.loadBackgroundAnimationSpeed(),
+                    animationColorArgb = dataStoreManager.loadBackgroundAnimationColor()
                 )
             )
         }
@@ -108,8 +112,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val initialAppearance = loadInitialAppearance()
-        val initialDark = initialAppearance.darkMode ||
-            ThemeManager.getThemeByName(initialAppearance.themeName)?.isDark == true
+        val savedTheme = ThemeManager.getThemeByName(initialAppearance.themeName)
+        val initialDark = initialAppearance.darkMode || savedTheme?.isDark == true ||
+            savedTheme?.forceLightPalette == true
         // Тема из манифеста тёмная (холодный splash без белой вспышки); для сохранённой
         // светлой темы переключаем окно на светлое до super.onCreate.
         setTheme(if (initialDark) R.style.Theme_XrayClient else R.style.Theme_XrayClient_Light)
@@ -441,6 +446,11 @@ fun XrayApp(
         composable("logs") {
             XrayBackground {
                 LogsScreen(onBack = { navController.popBackStack() })
+            }
+        }
+        composable("usage-stats") {
+            XrayBackground {
+                UsageStatsScreen(onBack = { navController.popBackStack() })
             }
         }
         composable("assistant") {

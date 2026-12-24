@@ -34,10 +34,19 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Вариант фона приложения: обычный градиент, усиленный акцент или своя картинка. */
+/** Вариант фона: прежние темы, сплошной цвет, встроенная анимация или своя картинка. */
 sealed interface BackgroundStyle {
     data object Default : BackgroundStyle
     data object Accent : BackgroundStyle
+    data object Black : BackgroundStyle
+    data object White : BackgroundStyle
+    data class Animated(
+        val kind: BackgroundAnimationKind = BackgroundAnimationKind.STARS,
+        val enabled: Boolean = true,
+        val speed: Float = 1f,
+        /** ARGB основного цвета; null — встроенная палитра выбранной анимации. */
+        val colorArgb: Int? = null
+    ) : BackgroundStyle
     data class Custom(
         val uri: String,
         val dim: Float = 0.45f,
@@ -57,11 +66,21 @@ val LocalBackgroundStyle = staticCompositionLocalOf<BackgroundStyle> { Backgroun
 fun backgroundStyleOf(
     mode: String, uri: String, dim: Float, blur: Boolean,
     imageOpacity: Float = 1f, imageScale: Float = 1f, imageOffsetX: Float = 0f,
-    imageOffsetY: Float = 0f, imageRotation: Float = 0f
+    imageOffsetY: Float = 0f, imageRotation: Float = 0f,
+    animationEnabled: Boolean = true, animationSpeed: Float = 1f,
+    animationColorArgb: Int? = null
 ): BackgroundStyle =
     when (mode) {
         "accent" -> BackgroundStyle.Accent
-        "custom" -> if (uri.isNotBlank()) {
+        "black" -> BackgroundStyle.Black
+        "white" -> BackgroundStyle.White
+        else -> BackgroundAnimationKind.fromMode(mode)?.let {
+            BackgroundStyle.Animated(
+                it, animationEnabled,
+                animationSpeed.coerceIn(MIN_ANIMATION_SPEED, MAX_ANIMATION_SPEED),
+                animationColorArgb?.let { color -> color or 0xFF000000.toInt() }
+            )
+        } ?: if (mode == "custom" && uri.isNotBlank()) {
             BackgroundStyle.Custom(
                 uri = uri, dim = dim.coerceIn(0f, 1f), blur = blur,
                 opacity = imageOpacity.coerceIn(0f, 1f),
@@ -73,10 +92,16 @@ fun backgroundStyleOf(
         } else {
             BackgroundStyle.Default
         }
-        else -> BackgroundStyle.Default
     }
 
+/** Диапазон скорости анимации фона. */
+const val MIN_ANIMATION_SPEED = 0.25f
+const val MAX_ANIMATION_SPEED = 3f
+
 val LocalDefaultTextColor = staticCompositionLocalOf<Color> { Color.Unspecified }
+
+/** Выбранная палитра нужна декоративным слоям (мишура, новогодний фон). */
+val LocalXrayTheme = staticCompositionLocalOf<XrayTheme> { ThemeManager.defaultTheme }
 
 private fun XrayTheme.toColorScheme(dark: Boolean): ColorScheme {
     return if (dark) {
@@ -131,14 +156,19 @@ private fun XrayTheme.toColorScheme(dark: Boolean): ColorScheme {
 
 @Composable
 fun XrayClientTheme(
-    themeName: String = ThemeManager.getAllThemes().first().name,
+    themeName: String = ThemeManager.defaultTheme.name,
     darkTheme: Boolean = isSystemInDarkTheme(),
     background: BackgroundStyle = BackgroundStyle.Default,
     textColor: Color? = null,
     content: @Composable () -> Unit
 ) {
-    val theme = ThemeManager.getThemeByName(themeName) ?: ThemeManager.getAllThemes().first()
-    val dark = darkTheme || theme.isDark
+    val theme = ThemeManager.getThemeByName(themeName) ?: ThemeManager.defaultTheme
+    val preferredDark = if (theme.forceLightPalette) false else darkTheme || theme.isDark
+    val dark = when (background) {
+        BackgroundStyle.White -> false
+        BackgroundStyle.Black, is BackgroundStyle.Animated -> true
+        else -> preferredDark
+    }
     val scheme = theme.toColorScheme(dark).let { base ->
         // Пользовательский цвет шрифта: основной текст и подписи, фон не трогаем.
         if (textColor == null) {
@@ -151,9 +181,12 @@ fun XrayClientTheme(
             )
         }
     }
-    CompositionLocalProvider(LocalBackgroundStyle provides background) {
-        CompositionLocalProvider(LocalDefaultTextColor provides theme.toColorScheme(dark).onBackground) {
-    MaterialTheme(
+    CompositionLocalProvider(
+        LocalBackgroundStyle provides background,
+        LocalXrayTheme provides theme,
+        LocalDefaultTextColor provides theme.toColorScheme(dark).onBackground
+    ) {
+        MaterialTheme(
             colorScheme = scheme,
             typography = Typography()
         ) {
@@ -188,7 +221,6 @@ fun XrayClientTheme(
                 content()
             }
         }
-    }
     }
 }
 

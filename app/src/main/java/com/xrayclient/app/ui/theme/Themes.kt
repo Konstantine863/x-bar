@@ -15,6 +15,8 @@ data class XrayTheme(
     val onSurface: Color,
     val error: Color = Color(0xFFB3261E),
     val isDark: Boolean = false,
+    // Светлая палитра, которую нельзя подменять тёмными поверхностями M3 при системной тёмной теме.
+    val forceLightPalette: Boolean = false,
     val primaryContainer: Color = primary,
     val onPrimaryContainer: Color = onPrimary,
     val surfaceVariant: Color = surface,
@@ -402,4 +404,120 @@ val XrayFog = XrayTheme(
     surfaceVariant = Color(0xFFDDE3E8),
     onSurfaceVariant = Color(0xFF41474B),
     outline = Color(0xFF71787C)
+)
+
+// ——— Новогодние темы: палитры соответствуют утверждённым рендерам ———
+val XrayNewYearMoroz = XrayTheme(
+    name = "Морозная ночь",
+    primary = Color(0xFF91D4EF),
+    secondary = Color(0xFFEAD999),
+    tertiary = Color(0xFFB1ACFF),
+    background = Color(0xFF061426),
+    surface = Color(0xFF0D2034),
+    onPrimary = Color(0xFF071E36),
+    onSecondary = Color(0xFF2E240D),
+    onBackground = Color(0xFFECF7FF),
+    onSurface = Color(0xFFF1FAFF),
+    isDark = true,
+    primaryContainer = Color(0xFF1B3B52),
+    onPrimaryContainer = Color(0xFFE4F8FF),
+    surfaceVariant = Color(0xFF143149),
+    onSurfaceVariant = Color(0xFF9BB9CA),
+    outline = Color(0xFF6F95AA)
+)
+
+val XrayNewYearGinger = XrayTheme(
+    name = "Пряничная сказка",
+    primary = Color(0xFFE7B566),
+    secondary = Color(0xFFB9E29A),
+    tertiary = Color(0xFFF47E7A),
+    background = Color(0xFF1D0D08),
+    surface = Color(0xFF2B1510),
+    onPrimary = Color(0xFF2B1608),
+    onSecondary = Color(0xFF14310D),
+    onBackground = Color(0xFFFFEAD2),
+    onSurface = Color(0xFFFFF2DE),
+    isDark = true,
+    primaryContainer = Color(0xFF4A2618),
+    onPrimaryContainer = Color(0xFFFFE3A3),
+    surfaceVariant = Color(0xFF3A2017),
+    onSurfaceVariant = Color(0xFFD8B8A2),
+    outline = Color(0xFFA7846E)
+)
+
+val XrayNewYearRetro = XrayTheme(
+    name = "Ретро-открытка",
+    primary = Color(0xFFD2A75B),
+    secondary = Color(0xFFD75F65),
+    tertiary = Color(0xFFF3DFC0),
+    background = Color(0xFF082A22),
+    surface = Color(0xFF123D30),
+    onPrimary = Color(0xFF2A1A05),
+    onSecondary = Color(0xFF320B0F),
+    onBackground = Color(0xFFF3E4C5),
+    onSurface = Color(0xFFFFF2D4),
+    isDark = true,
+    primaryContainer = Color(0xFF245B48),
+    onPrimaryContainer = Color(0xFFFFE7AD),
+    surfaceVariant = Color(0xFF1B4D3C),
+    onSurfaceVariant = Color(0xFFC8B98D),
+    outline = Color(0xFF9C8B66)
+)
+
+val XrayNewYearAurora = XrayTheme(
+    name = "Северное сияние",
+    primary = Color(0xFF63E6D1),
+    secondary = Color(0xFFFF9EDB),
+    tertiary = Color(0xFFB394FF),
+    background = Color(0xFF071726),
+    surface = Color(0xFF0E2533),
+    onPrimary = Color(0xFF03251F),
+    onSecondary = Color(0xFF1B0940),
+    onBackground = Color(0xFFE8FBF8),
+    onSurface = Color(0xFFF0FFFC),
+    isDark = true,
+    primaryContainer = Color(0xFF124B4A),
+    onPrimaryContainer = Color(0xFFB9FFF0),
+    surfaceVariant = Color(0xFF183446),
+    onSurfaceVariant = Color(0xFFA9C7D1),
+    outline = Color(0xFF6B97A7)
+)
+
+val XrayNewYearBauble = XrayTheme(
+    name = "Ёлочные шары",
+    primary = Color(0xFFE8C57A),
+    secondary = Color(0xFFD75D70),
+    tertiary = Color(0xFFD7E7EA),
+    background = Color(0xFF0A2A20),
+    surface = Color(0xFF10382B),
+    onPrimary = Color(0xFF261A05),
+    onSecondary = Color(0xFF320B11),
+    onBackground = Color(0xFFF5E9D0),
+    onSurface = Color(0xFFFFF4DE),
+    isDark = true,
+    primaryContainer = Color(0xFF1D503D),
+    onPrimaryContainer = Color(0xFFFFE7AD),
+    surfaceVariant = Color(0xFF174838),
+    onSurfaceVariant = Color(0xFFC9D4C1),
+    outline = Color(0xFF8AA18F)
+)
+
+val XrayNewYearMorning = XrayTheme(
+    name = "Снежное утро",
+    primary = Color(0xFF3F9FD0),
+    secondary = Color(0xFFD75B66),
+    tertiary = Color(0xFF2F7DB5),
+    background = Color(0xFFEAF6FC),
+    surface = Color(0xFFF7FBFE),
+    onPrimary = Color.White,
+    onSecondary = Color.White,
+    onBackground = Color(0xFF143244),
+    onSurface = Color(0xFF123041),
+    isDark = false,
+    forceLightPalette = true,
+    primaryContainer = Color(0xFFD9EEFA),
+    onPrimaryContainer = Color(0xFF0B3147),
+    surfaceVariant = Color(0xFFD8ECF6),
+    onSurfaceVariant = Color(0xFF486778),
+    outline = Color(0xFF7692A3)
 )

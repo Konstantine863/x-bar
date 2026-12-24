@@ -33,6 +33,7 @@ import com.xrayclient.app.model.Managed
 import com.xrayclient.app.model.Protocol
 import com.xrayclient.app.model.Provider
 import com.xrayclient.app.model.Server
+import com.xrayclient.app.stats.UsageStatsTracker
 import com.xrayclient.app.util.AppLog
 import com.xrayclient.app.util.NetPing
 import kotlinx.coroutines.CancellationException
@@ -719,8 +720,20 @@ class ProxyService : VpnService() {
                     scope.launch { refreshExitIp(gen, 0, useSocks = false) }
                 }
             }
+            if (tick % 5 == 0) sampleUsageStats(gen)
             tick++
             delay(1_000)
+        }
+    }
+
+    /** Оценка VPN-расхода по системным счётчикам; Off по умолчанию и без запроса доступа. */
+    private suspend fun sampleUsageStats(gen: Int) {
+        try {
+            UsageStatsTracker.sample(applicationContext, gen)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            AppLog.w(TAG, "[USAGE] ошибка фонового замера, генерация=$gen", t)
         }
     }
 
@@ -1153,6 +1166,7 @@ class ProxyService : VpnService() {
             if (tick++ % 10 == 0) {
                 AppLog.d(TAG, "[TRAFFIC] итого upload=$totalUp, download=$totalDown (дельта $up/$down)")
             }
+            if ((tick - 1) % 5 == 0) sampleUsageStats(gen)
             // уведомление обновляем каждую секунду, чтобы время и скорость тикали
             val pingWindow = SystemClock.elapsedRealtime() < pingResultUntil
             if (!pingWindow) {
