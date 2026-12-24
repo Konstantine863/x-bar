@@ -50,6 +50,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -73,6 +74,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xrayclient.app.ui.theme.LocalDefaultTextColor
+import com.xrayclient.app.ui.theme.LocalXrayTheme
+import com.xrayclient.app.ui.theme.ThemeDecoration
+import com.xrayclient.app.ui.theme.decoration
+import com.xrayclient.app.ui.theme.drawProviderTinsel
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -1144,7 +1149,7 @@ fun ServerListScreen(
         }
     } else ""
         AppLog.d(TAG, "[UI] textColor main=${mainTextColor} default=${LocalDefaultTextColor.current} scheme=${MaterialTheme.colorScheme.onBackground} screen=$screenTextColor")
-    XrayBackground {
+    XrayBackground(showHeaderArt = true) {
         MaterialTheme(
             colorScheme = MaterialTheme.colorScheme.copy(
                 onBackground = screenTextColor,
@@ -1690,11 +1695,20 @@ private fun ProviderCard(
         )
     }
 
+    val themeDecoration = LocalXrayTheme.current.decoration
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .background(color = scheme.surface, shape = cardShape)
-            .background(brush = cardBrush, shape = cardShape),
+            .background(brush = cardBrush, shape = cardShape)
+            .then(
+                if (themeDecoration != ThemeDecoration.NONE) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        drawProviderTinsel(themeDecoration)
+                    }
+                } else Modifier
+            ),
         shape = cardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent)

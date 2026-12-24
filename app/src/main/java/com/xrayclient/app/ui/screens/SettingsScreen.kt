@@ -18,6 +18,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -51,12 +52,16 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.annotation.StringRes
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.navigation.NavController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.xrayclient.app.R
 import com.xrayclient.app.data.DataStoreManager
 import com.xrayclient.app.data.SettingsMerge
@@ -70,6 +75,7 @@ import com.xrayclient.app.ui.tv.LocalTvMode
 import com.xrayclient.app.ui.tv.TvModeSetting
 import com.xrayclient.app.ui.tv.tvFocus
 import com.xrayclient.app.ui.theme.XrayTheme
+import com.xrayclient.app.ui.theme.ThemeCategory
 import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.update.UpdateManager
 import com.xrayclient.app.util.AppLog
@@ -265,6 +271,7 @@ private fun SettingsContent(
     var showThemeDialog by remember { mutableStateOf(false) }
     var devMode by remember { mutableStateOf(false) }
     var devMenuEnabled by remember { mutableStateOf(true) }
+    var usageStatsEnabled by remember { mutableStateOf(false) }
     var showDevDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
     var devCode by remember { mutableStateOf("") }
@@ -272,6 +279,12 @@ private fun SettingsContent(
     var hwid by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         hwid = runCatching { DataStoreManager(context.applicationContext).getOrCreateHwid() }.getOrNull()
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            usageStatsEnabled = dataStoreManager.loadUsageStatsEnabled()
+        }
     }
     var providers by remember { mutableStateOf<List<Provider>>(emptyList()) }
 
@@ -1367,6 +1380,12 @@ private fun SettingsContent(
                         onClick = { navController.navigate("dev") }
                     )
                 }
+                Divider()
+                SettingsNavigateRow(
+                    title = stringResource(R.string.usage_stats_title),
+                    note = stringResource(if (usageStatsEnabled) R.string.usage_stats_note_on else R.string.usage_stats_note_off),
+                    onClick = { navController.navigate("usage-stats") }
+                )
             }
 
             SettingsSectionTitle(stringResource(R.string.section_update))
@@ -1919,6 +1938,7 @@ private fun SettingsSectionTitle(title: String) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemePickerDialog(
     themes: List<XrayTheme>,
@@ -1926,24 +1946,47 @@ private fun ThemePickerDialog(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var category by remember { mutableStateOf(ThemeManager.categoryOf(currentThemeName)) }
+    val visibleThemes = remember(category, themes) {
+        val allowed = ThemeManager.themesFor(category).map { it.name }.toSet()
+        themes.filter { it.name in allowed }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { Text(stringResource(R.string.theme_selection)) },
         text = {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(themes, key = { it.name }) { theme ->
-                    ThemeCard(
-                        theme = theme,
-                        selected = theme.name == currentThemeName,
-                        onClick = { onSelect(theme.name) }
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ThemeCategory.entries.forEach { item ->
+                        FilterChip(
+                            selected = category == item,
+                            onClick = { category = item },
+                            label = { Text(stringResource(item.titleRes)) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleThemes, key = { it.name }) { theme ->
+                        ThemeCard(
+                            theme = theme,
+                            selected = theme.name == currentThemeName,
+                            onClick = { onSelect(theme.name) }
+                        )
+                    }
                 }
             }
         },
@@ -1967,12 +2010,12 @@ private fun ThemeCard(theme: XrayTheme, selected: Boolean, onClick: () -> Unit) 
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(18.dp)
+                    .size(16.dp)
                     .clip(CircleShape)
                     .background(theme.primary)
             )
@@ -1993,6 +2036,9 @@ private fun ThemeCard(theme: XrayTheme, selected: Boolean, onClick: () -> Unit) 
 private fun backgroundLabel(background: BackgroundStyle): String = when (background) {
     is BackgroundStyle.Custom -> stringResource(R.string.background_mode_custom)
     BackgroundStyle.Accent -> stringResource(R.string.background_mode_accent)
+    BackgroundStyle.Black -> stringResource(R.string.background_mode_black)
+    BackgroundStyle.White -> stringResource(R.string.background_mode_white)
+    is BackgroundStyle.Animated -> stringResource(background.kind.titleRes)
     BackgroundStyle.Default -> stringResource(R.string.background_mode_default)
 }
 

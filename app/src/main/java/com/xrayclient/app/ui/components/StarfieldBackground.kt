@@ -36,10 +36,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xrayclient.app.ui.theme.BackgroundStyle
 import com.xrayclient.app.ui.theme.LocalBackgroundStyle
+import com.xrayclient.app.ui.theme.LocalXrayTheme
+import com.xrayclient.app.ui.theme.ThemeBackgroundArt
+import com.xrayclient.app.ui.theme.ThemeDecoration
+import com.xrayclient.app.ui.theme.decoration
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -135,11 +140,13 @@ fun StarfieldBackground(
 @Composable
 fun XrayBackground(
     modifier: Modifier = Modifier,
+    showHeaderArt: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val isDark = scheme.surface.luminance() < 0.5f
     val style = LocalBackgroundStyle.current
+    val themeDecoration = LocalXrayTheme.current.decoration
     val gradient = when (style) {
         is BackgroundStyle.Custom -> Brush.verticalGradient(
             listOf(
@@ -155,6 +162,7 @@ fun XrayBackground(
                 scheme.tertiary.copy(alpha = if (isDark) 0.40f else 0.20f),
             ),
         )
+        BackgroundStyle.Black, BackgroundStyle.White, is BackgroundStyle.Animated -> Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
         BackgroundStyle.Default -> Brush.verticalGradient(
             if (isDark) {
                 listOf(
@@ -172,19 +180,32 @@ fun XrayBackground(
         )
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        StarfieldBackground(
-            bgBrush = gradient,
-            starColor = if (isDark) Color.White else scheme.primary,
-            muted = !isDark,
-            modifier = Modifier.fillMaxSize(),
-        )
-        if (isDark && style !is BackgroundStyle.Custom) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.12f)),
+    val solid = when (style) {
+        BackgroundStyle.Black -> Color.Black
+        BackgroundStyle.White -> Color.White
+        else -> Color.Transparent
+    }
+    Box(modifier = modifier.fillMaxSize().background(solid)) {
+        if (style is BackgroundStyle.Animated) {
+            AnimatedBackground(style, Modifier.fillMaxSize())
+        } else if (style == BackgroundStyle.Default && themeDecoration != ThemeDecoration.NONE) {
+            // Новогодние темы: собственная рисованная сцена вместо звёздного градиента.
+            ThemeBackgroundArt(themeDecoration, Modifier.fillMaxSize(), showHeaderArt)
+        } else if (style !is BackgroundStyle.Black && style !is BackgroundStyle.White) {
+            // Прежние темы и картинка: градиент темы и классический звёздный полёт.
+            StarfieldBackground(
+                bgBrush = gradient,
+                starColor = if (isDark) Color.White else scheme.primary,
+                muted = !isDark,
+                modifier = Modifier.fillMaxSize(),
             )
+            if (isDark && style !is BackgroundStyle.Custom) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.12f)),
+                )
+            }
         }
         content()
     }
@@ -217,7 +238,7 @@ private fun readableOn(color: Color, background: Color, onBackground: Color): Co
 
 /** Заголовок TopAppBar с градиентом primary → tertiary. */
 @Composable
-fun GradientTitle(text: String, modifier: Modifier = Modifier) {
+fun GradientTitle(text: String, modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.titleLarge) {
     val scheme = MaterialTheme.colorScheme
     // На светлых темах primary/tertiary слишком бледные — подмешиваем цвет текста,
     // чтобы заголовок не сливался с фоном.
@@ -232,7 +253,7 @@ fun GradientTitle(text: String, modifier: Modifier = Modifier) {
         modifier = modifier,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        style = MaterialTheme.typography.titleLarge.copy(brush = brush),
+        style = style.copy(brush = brush),
     )
 }
 
