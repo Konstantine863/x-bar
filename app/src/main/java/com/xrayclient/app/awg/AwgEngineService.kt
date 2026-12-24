@@ -35,7 +35,9 @@ class AwgEngineService : Service() {
             return ""
         }
 
-        override fun stats(): String = if (!running) "" else runCatching { Awg.stats() }.getOrDefault("")
+        // Awg.stats() сам возвращает пустую строку без запущенного устройства,
+        // а обращение к нему загружает libawg.so именно в процессе :awg.
+        override fun stats(): String = Awg.stats()
 
         override fun stop() {
             stopEngine()

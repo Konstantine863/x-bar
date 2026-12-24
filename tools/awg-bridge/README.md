@@ -5,7 +5,11 @@ Go-обёртка над `github.com/amnezia-vpn/amneziawg-go/v3`: отдаёт 
 
 Пересборка AAR (из этой папки; gomobile ставится `go install golang.org/x/mobile/cmd/{gomobile,gobind}@latest`):
 
-Для сборки нужен Go 1.27.5: не пересобирайте библиотеку более старым тулчейном (Go 1.25.0) — `libawg.so` разделяет процесс с `libv2ray.aar` (Go 1.27.4), и несовпадение рантаймов приводит к SIGSEGV в Go Xray.
+Для сборки закреплён Go 1.27.5 — тот же тулчейн, которым собрана прежняя версия AAR.
+`libawg.so` и `libgojni.so` из `libv2ray.aar` экспортируют одинаковые символы Go/gobind
+(`go_seq_*`, `Java_go_Seq_*`), поэтому их нельзя загружать в один процесс: нативный мост
+работает только в отдельном процессе `:awg` (`AwgEngineService`). Инструментальные тесты
+тоже обязаны обращаться к нему через сервис, а не вызывать `Awg` в процессе instrumentation.
 
     $env:GOROOT = "C:\X-BAR\build\toolchain\go1.27.5\go"
     $env:ANDROID_NDK_HOME = "C:\X-BAR\build\toolchain\android-ndk-r27c"
