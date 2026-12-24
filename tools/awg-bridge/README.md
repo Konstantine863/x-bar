@@ -9,9 +9,14 @@ Go-обёртка над `github.com/amnezia-vpn/amneziawg-go/v3`: отдаёт 
     $env:ANDROID_NDK_HOME = "C:\X-BAR\build\toolchain\android-ndk-r27c"
     $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
     $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"   # gomobile зовёт javac
-    gomobile bind -target android/arm64,android/amd64 -androidapi 24 -javapkg com.xrayclient -o C:\X-BAR\build\awg-full.aar ./awg
+    gomobile bind -target android/arm,android/arm64,android/amd64 -androidapi 24 -javapkg com.xrayclient -o C:\X-BAR\build\awg-full.aar ./awg
 
-Затем собрать `app/libs/awg.aar` из awg-full.aar: выбросить `classes.jar` (иначе Duplicate class go.Seq
-с libv2ray.aar, класс Awg написан руками), переименовать `jni/*/libgojni.so` в `libawg.so`, оставить
-5 записей с прямыми слэшами (ZipFile.CreateFromDirectory пишет обратные — mergeDebugResources падает).
-Скрипт: `build/pack_aar.py`.
+`android/arm` собирает `armeabi-v7a/libawg.so` для 32-битных приставок и телефонов,
+`android/arm64` — `arm64-v8a`, `android/amd64` — `x86_64` для эмулятора.
+
+Затем собрать `app/libs/awg.aar` из awg-full.aar скриптом из корня проекта:
+
+    python ci/pack_awg_aar.py build/awg-full.aar app/libs/awg.aar
+
+Скрипт выбрасывает `classes.jar` (иначе Duplicate class go.Seq с libv2ray.aar, класс Awg написан
+руками), переименовывает `jni/*/libgojni.so` в `libawg.so` и сохраняет записи с прямыми слэшами.
