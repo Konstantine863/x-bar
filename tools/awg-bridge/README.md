@@ -5,7 +5,9 @@ Go-обёртка над `github.com/amnezia-vpn/amneziawg-go/v3`: отдаёт 
 
 Пересборка AAR (из этой папки; gomobile ставится `go install golang.org/x/mobile/cmd/{gomobile,gobind}@latest`):
 
-    $env:GOROOT = "C:\X-BAR\build\toolchain\go"
+Для сборки нужен Go 1.27.5: не пересобирайте библиотеку более старым тулчейном (Go 1.25.0) — `libawg.so` разделяет процесс с `libv2ray.aar` (Go 1.27.4), и несовпадение рантаймов приводит к SIGSEGV в Go Xray.
+
+    $env:GOROOT = "C:\X-BAR\build\toolchain\go1.27.5\go"
     $env:ANDROID_NDK_HOME = "C:\X-BAR\build\toolchain\android-ndk-r27c"
     $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
     $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"   # gomobile зовёт javac
