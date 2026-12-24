@@ -23,6 +23,11 @@
     <string name="background_dim">Затемнение</string>
     <string name="background_blur">Размытие</string>
     <string name="background_blur_note">Требуется Android 12+</string>
+    <string name="background_image_opacity">Прозрачность подложки</string>
+    <string name="background_image_scale">Масштаб</string>
+    <string name="background_image_offset_x">Сдвиг по горизонтали</string>
+    <string name="background_image_offset_y">Сдвиг по вертикали</string>
+    <string name="background_image_rotation">Поворот</string>
     <string name="background_reset">Сбросить фон</string>
     <string name="theme_purple">Фиолетовый</string>
     <string name="theme_ocean">Океан</string>
@@ -553,6 +558,13 @@
     <string name="dev_activation_hint">Введите код</string>
     <string name="dev_activated">Режим разработчика включён</string>
     <string name="dev_wrong_code">Неверный код</string>
+    <string name="dev_core_section">Ядро VPN</string>
+    <string name="dev_core_go">Go · Xray-core</string>
+    <string name="dev_core_go_note">Стабильное ядро с полной поддержкой протоколов и настроек.</string>
+    <string name="dev_core_rust">Rust · xray-rust (экспериментально)</string>
+    <string name="dev_core_rust_note">Экономичнее по памяти, но поддерживает не все протоколы. VLESS поверх Hysteria автоматически подключается через Go.</string>
+    <string name="dev_core_saved">Выбор ядра сохранён. Он применится к Xray после переподключения.</string>
+    <string name="dev_core_restart_hint">Применяется к новому Xray-подключению после отключения и повторного подключения. AmneziaWG, диагностические пинги и проверка обновлений продолжают работать как раньше.</string>
     <string name="dev_ui_overrides">Переопределения интерфейса</string>
     <string name="dev_menu_enabled">Показывать меню разработчика</string>
     <string name="dev_menu_section">Меню</string>

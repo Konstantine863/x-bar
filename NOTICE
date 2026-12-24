@@ -1,6 +1,8 @@
 X-BAR — third-party components and their licenses
 
   Xray-core                       MPL-2.0
+  xray-rust-mobile 0.12.0         MPL-2.0 — optional Rust engine
+                                  (io.github.aimalygin:xray-rust, aimalygin/xray-rust)
   libv2ray                        GPL-3.0
   hev-socks5-tunnel (hevtunnel)   GPL-3.0
   AmneziaWG (awg.aar, libawg.so)  GPL-3.0

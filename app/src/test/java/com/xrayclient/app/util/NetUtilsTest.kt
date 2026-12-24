@@ -1,5 +1,10 @@
 package com.xrayclient.app.util
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -9,6 +14,7 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 
 /**
  * JVM-тесты NetPing. Внешняя сеть не нужна: HTTP-пути проверяются на loopback-сервере.
@@ -171,6 +177,39 @@ class NetUtilsTest {
             server.awaitRequests(1)
             assertEquals(1, server.requests.size)
         } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `double probes use queued leaf workers without deadlocking a smaller pool`() = runBlocking {
+        val server = LoopbackServer(maxRequests = 12)
+        val pool = Executors.newFixedThreadPool(2) { task ->
+            Thread(task, "probe-test").apply { isDaemon = true }
+        }
+        val dispatcher = pool.asCoroutineDispatcher()
+        try {
+            val latencies = withTimeout(10_000) {
+                (1..6).map {
+                    async {
+                        NetPing.httpProbeOn(
+                            dispatcher = dispatcher,
+                            url = "http://127.0.0.1:${server.port}/ping",
+                            method = "GET",
+                            socksPort = null,
+                            timeoutMs = 2000,
+                            mode = "double",
+                            label = "test pool",
+                        )
+                    }
+                }.awaitAll()
+            }
+            assertTrue(latencies.all { it != null })
+            server.awaitRequests(12)
+            assertEquals(12, server.requests.size)
+        } finally {
+            dispatcher.close()
+            pool.shutdownNow()
             server.close()
         }
     }

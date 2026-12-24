@@ -40,15 +40,12 @@ import com.xrayclient.app.R
 import com.xrayclient.app.data.DataStoreManager
 import com.xrayclient.app.ui.theme.BackgroundStyle
 import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.roundToInt
 
-private const val MODE_DEFAULT = "default"
-private const val MODE_ACCENT = "accent"
 private const val MODE_CUSTOM = "custom"
 
-/**
- * Выбор фона приложения: градиент темы, акцентные цвета или своя картинка
- * с затемнением и размытием.
- */
+/** Фон приложения: прежнее звёздное небо темы или своя картинка с точной настройкой. */
 @Composable
 fun BackgroundScreen(
     onBack: () -> Unit,
@@ -59,198 +56,162 @@ fun BackgroundScreen(
     val store = remember { DataStoreManager(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val custom = background as? BackgroundStyle.Custom
-    // Последние сохранённые параметры картинки: возвращают её без повторной настройки.
-    var savedUri by remember { mutableStateOf("") }
-    var savedDim by remember { mutableStateOf(DataStoreManager.DEFAULT_BACKGROUND_DIM) }
-    var savedBlur by remember { mutableStateOf(DataStoreManager.DEFAULT_BACKGROUND_BLUR) }
+    var savedImage by remember { mutableStateOf(BackgroundStyle.Custom(uri = "")) }
 
     LaunchedEffect(Unit) {
-        savedUri = store.loadBackgroundUri()
-        savedDim = store.loadBackgroundDim()
-        savedBlur = store.loadBackgroundBlur()
+        savedImage = BackgroundStyle.Custom(
+            uri = store.loadBackgroundUri(),
+            dim = store.loadBackgroundDim(),
+            blur = store.loadBackgroundBlur(),
+            opacity = store.loadBackgroundImageOpacity(),
+            scale = store.loadBackgroundImageScale(),
+            offsetX = store.loadBackgroundImageOffsetX(),
+            offsetY = store.loadBackgroundImageOffsetY(),
+            rotation = store.loadBackgroundImageRotation()
+        )
+    }
+
+    fun saveImage(style: BackgroundStyle.Custom) {
+        savedImage = style
+        scope.launch {
+            store.saveBackgroundMode(MODE_CUSTOM)
+            store.saveBackgroundUri(style.uri)
+            store.saveBackgroundDim(style.dim)
+            store.saveBackgroundBlur(style.blur)
+            store.saveBackgroundImageOpacity(style.opacity)
+            store.saveBackgroundImageScale(style.scale)
+            store.saveBackgroundImageOffsetX(style.offsetX)
+            store.saveBackgroundImageOffsetY(style.offsetY)
+            store.saveBackgroundImageRotation(style.rotation)
+        }
+    }
+
+    fun updateImage(transform: (BackgroundStyle.Custom) -> BackgroundStyle.Custom) {
+        val current = custom ?: return
+        val updated = transform(current)
+        savedImage = updated
+        onBackgroundChange(updated)
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            val dim = custom?.dim ?: savedDim
-            val blur = custom?.blur ?: savedBlur
-            savedUri = uri.toString()
-            savedDim = dim
-            savedBlur = blur
-            scope.launch {
-                store.saveBackgroundMode(MODE_CUSTOM)
-                store.saveBackgroundUri(uri.toString())
-                store.saveBackgroundDim(dim)
-                store.saveBackgroundBlur(blur)
-            }
-            onBackgroundChange(BackgroundStyle.Custom(uri.toString(), dim, blur))
+            val style = (custom ?: savedImage).copy(uri = uri.toString())
+            saveImage(style)
+            onBackgroundChange(style)
         }
     }
-
-    fun selectMode(mode: String) {
-        val style = when (mode) {
-            MODE_ACCENT -> BackgroundStyle.Accent
-            MODE_CUSTOM -> {
-                val uri = custom?.uri ?: savedUri
-                if (uri.isBlank()) {
-                    pickImage.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                    return
-                }
-                BackgroundStyle.Custom(
-                    uri = uri,
-                    dim = custom?.dim ?: savedDim,
-                    blur = custom?.blur ?: savedBlur
-                )
-            }
-            else -> BackgroundStyle.Default
-        }
-        scope.launch { store.saveBackgroundMode(mode) }
-        onBackgroundChange(style)
-    }
-
-    val dim = custom?.dim ?: savedDim
-    val shownUri = custom?.uri ?: savedUri
 
     TunnelScaffold(titleRes = R.string.section_background, onBack = onBack) { padding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             TunnelSectionTitle(stringResource(R.string.background_mode))
             TunnelCard {
-                ModeRow(
-                    titleRes = R.string.background_mode_default,
-                    selected = background is BackgroundStyle.Default,
-                    onClick = { selectMode(MODE_DEFAULT) }
-                )
-                ModeRow(
-                    titleRes = R.string.background_mode_accent,
-                    selected = background is BackgroundStyle.Accent,
-                    onClick = { selectMode(MODE_ACCENT) }
-                )
-                ModeRow(
-                    titleRes = R.string.background_mode_custom,
-                    selected = custom != null,
-                    onClick = { selectMode(MODE_CUSTOM) }
-                )
+                ModeRow(R.string.background_mode_default, background is BackgroundStyle.Default) {
+                    onBackgroundChange(BackgroundStyle.Default)
+                    scope.launch { store.saveBackgroundMode("default") }
+                }
+                ModeRow(R.string.background_mode_accent, background is BackgroundStyle.Accent) {
+                    onBackgroundChange(BackgroundStyle.Accent)
+                    scope.launch { store.saveBackgroundMode("accent") }
+                }
+                ModeRow(R.string.background_mode_custom, custom != null) {
+                    val style = custom ?: savedImage
+                    if (style.uri.isBlank()) {
+                        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    } else {
+                        savedImage = style
+                        onBackgroundChange(style)
+                        scope.launch { store.saveBackgroundMode(MODE_CUSTOM) }
+                    }
+                }
             }
 
             TunnelSectionTitle(stringResource(R.string.background_image))
             TunnelCard {
                 Text(
-                    text = if (shownUri.isBlank()) {
-                        stringResource(R.string.background_not_set)
-                    } else {
-                        shownUri
-                    },
+                    text = savedImage.uri.ifBlank { stringResource(R.string.background_not_set) },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 3, overflow = TextOverflow.Ellipsis
                 )
-                Button(
-                    onClick = {
-                        pickImage.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(stringResource(R.string.background_pick))
-                }
+                Button(onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.background_pick)) }
             }
 
-            TunnelSectionTitle(stringResource(R.string.background_effects))
-            TunnelCard {
-                Text(
-                    text = stringResource(R.string.background_dim),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Slider(
-                    value = dim,
-                    onValueChange = { value ->
-                        custom?.let { onBackgroundChange(it.copy(dim = value)) }
-                    },
-                    onValueChangeFinished = {
-                        scope.launch { store.saveBackgroundDim(dim) }
-                    },
-                    valueRange = 0f..0.8f,
-                    enabled = custom != null
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.background_blur),
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                        Text(
-                            text = stringResource(R.string.background_blur_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = custom?.blur ?: savedBlur,
-                        onCheckedChange = { checked ->
-                            savedBlur = checked
-                            custom?.let { onBackgroundChange(it.copy(blur = checked)) }
+            if (custom != null) {
+                TunnelSectionTitle(stringResource(R.string.background_effects))
+                TunnelCard {
+                    BackgroundSlider(stringResource(R.string.background_dim), custom.dim, 0f..1f, "${(custom.dim * 100).roundToInt()}%",
+                        { value -> updateImage { it.copy(dim = value) } }, { scope.launch { store.saveBackgroundDim(savedImage.dim) } })
+                    BackgroundSlider(stringResource(R.string.background_image_opacity), custom.opacity, 0f..1f, "${(custom.opacity * 100).roundToInt()}%",
+                        { value -> updateImage { it.copy(opacity = value) } }, { scope.launch { store.saveBackgroundImageOpacity(savedImage.opacity) } })
+                    BackgroundSlider(stringResource(R.string.background_image_scale), custom.scale, 1f..3f, String.format(Locale.getDefault(), "%.2f×", custom.scale),
+                        { value -> updateImage { it.copy(scale = value) } }, { scope.launch { store.saveBackgroundImageScale(savedImage.scale) } })
+                    BackgroundSlider(stringResource(R.string.background_image_offset_x), custom.offsetX, -1f..1f, "${(custom.offsetX * 100).roundToInt()}%",
+                        { value -> updateImage { it.copy(offsetX = value) } }, { scope.launch { store.saveBackgroundImageOffsetX(savedImage.offsetX) } })
+                    BackgroundSlider(stringResource(R.string.background_image_offset_y), custom.offsetY, -1f..1f, "${(custom.offsetY * 100).roundToInt()}%",
+                        { value -> updateImage { it.copy(offsetY = value) } }, { scope.launch { store.saveBackgroundImageOffsetY(savedImage.offsetY) } })
+                    BackgroundSlider(stringResource(R.string.background_image_rotation), custom.rotation, -180f..180f, "${custom.rotation.roundToInt()}°",
+                        { value -> updateImage { it.copy(rotation = value) } }, { scope.launch { store.saveBackgroundImageRotation(savedImage.rotation) } })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.background_blur), style = MaterialTheme.typography.bodyLarge)
+                            Text(stringResource(R.string.background_blur_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = custom.blur, onCheckedChange = { checked ->
+                            updateImage { it.copy(blur = checked) }
                             scope.launch { store.saveBackgroundBlur(checked) }
-                        },
-                        enabled = custom != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                    )
+                        }, enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    }
                 }
             }
 
-            TextButton(
-                onClick = {
-                    scope.launch {
-                        store.saveBackgroundMode(DataStoreManager.DEFAULT_BACKGROUND_MODE)
-                        store.saveBackgroundUri(DataStoreManager.DEFAULT_BACKGROUND_URI)
-                        store.saveBackgroundDim(DataStoreManager.DEFAULT_BACKGROUND_DIM)
-                        store.saveBackgroundBlur(DataStoreManager.DEFAULT_BACKGROUND_BLUR)
-                    }
-                    savedUri = DataStoreManager.DEFAULT_BACKGROUND_URI
-                    savedDim = DataStoreManager.DEFAULT_BACKGROUND_DIM
-                    savedBlur = DataStoreManager.DEFAULT_BACKGROUND_BLUR
-                    onBackgroundChange(BackgroundStyle.Default)
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(stringResource(R.string.background_reset))
-            }
+            TextButton(onClick = {
+                val defaults = DataStoreManager
+                val image = BackgroundStyle.Custom(uri = defaults.DEFAULT_BACKGROUND_URI, dim = defaults.DEFAULT_BACKGROUND_DIM, blur = defaults.DEFAULT_BACKGROUND_BLUR,
+                    opacity = defaults.DEFAULT_BACKGROUND_IMAGE_OPACITY, scale = defaults.DEFAULT_BACKGROUND_IMAGE_SCALE, rotation = defaults.DEFAULT_BACKGROUND_IMAGE_ROTATION)
+                savedImage = image
+                onBackgroundChange(BackgroundStyle.Default)
+                scope.launch {
+                    store.saveBackgroundMode(defaults.DEFAULT_BACKGROUND_MODE)
+                    store.saveBackgroundUri(defaults.DEFAULT_BACKGROUND_URI)
+                    store.saveBackgroundDim(defaults.DEFAULT_BACKGROUND_DIM)
+                    store.saveBackgroundBlur(defaults.DEFAULT_BACKGROUND_BLUR)
+                    store.saveBackgroundImageOpacity(defaults.DEFAULT_BACKGROUND_IMAGE_OPACITY)
+                    store.saveBackgroundImageScale(defaults.DEFAULT_BACKGROUND_IMAGE_SCALE)
+                    store.saveBackgroundImageOffsetX(0f)
+                    store.saveBackgroundImageOffsetY(0f)
+                    store.saveBackgroundImageRotation(defaults.DEFAULT_BACKGROUND_IMAGE_ROTATION)
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.background_reset)) }
         }
     }
 }
 
 @Composable
-private fun ModeRow(
-    @StringRes titleRes: Int,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
+private fun BackgroundSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float>, valueText: String,
+    onValueChange: (Float) -> Unit, onValueChangeFinished: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Text(valueText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Slider(value = value, onValueChange = onValueChange, onValueChangeFinished = onValueChangeFinished, valueRange = range)
+}
+
+@Composable
+private fun ModeRow(@StringRes titleRes: Int, selected: Boolean, onClick: () -> Unit) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        modifier = Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RadioButton(selected = selected, onClick = null)
-        Text(
-            text = stringResource(titleRes),
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(start = 8.dp)
-        )
+        Text(text = stringResource(titleRes), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 8.dp))
     }
 }

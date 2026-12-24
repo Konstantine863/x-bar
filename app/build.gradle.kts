@@ -137,6 +137,8 @@ dependencies {
     implementation(files("libs/libv2ray.aar"))
     implementation(files("libs/hevtunnel-1.0.1.aar"))
     implementation(files("libs/awg.aar"))
+    // Экспериментальное Rust-ядро (xray-rust-mobile, MPL-2.0), выбирается в меню разработчика.
+    implementation("io.github.aimalygin:xray-rust-mobile:0.12.0")
 
     // JVM unit-тесты
     testImplementation("junit:junit:4.13.2")

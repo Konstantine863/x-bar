@@ -21,7 +21,11 @@ import com.xrayclient.app.core.ConnState
 import com.xrayclient.app.core.FastPing
 import com.xrayclient.app.core.GeoAssets
 import com.xrayclient.app.core.RuntimeStatus
+import com.xrayclient.app.core.RustXrayEngine
+import com.xrayclient.app.core.requiresGoXrayCore
+import com.xrayclient.app.core.XrayBackend
 import com.xrayclient.app.core.XrayCore
+import com.xrayclient.app.core.XrayCoreEngine
 import com.xrayclient.app.core.XrayEngine
 import com.xrayclient.app.core.XraySettings
 import com.xrayclient.app.data.DataStoreManager
@@ -62,7 +66,7 @@ class ProxyService : VpnService() {
 
     /** Ядро пересоздаётся под socks-порт из настроек (порт нужен ещё до чтения настроек). */
     @Volatile
-    private var engine = XrayEngine()
+    private var engine: XrayCoreEngine = XrayEngine()
 
     private var connectJob: Job? = null
     private var statsJob: Job? = null
@@ -336,7 +340,13 @@ class ProxyService : VpnService() {
             "lan=${settings.lan}, perAppVpn=${settings.perAppVpnList.size}, perAppDirect=${settings.perAppDirectList.size}, " +
                             "socksAuth=${settings.socksAuth}, ua=${settings.routingUa}"
                     )
-                    engine = XrayEngine(settings.socksPort)
+                    val ds = DataStoreManager(this@ProxyService)
+                    val backend = XrayBackend.fromStored(ds.loadCoreBackend())
+                    engine = when (backend) {
+                        XrayBackend.GO -> XrayEngine(settings.socksPort)
+                        XrayBackend.RUST -> RustXrayEngine(settings.socksPort)
+                    }
+                    AppLog.i(TAG, "[CORE] Xray-ядро: ${backend.storedValue}, socks=${settings.socksPort}")
                     val loadStartedAt = System.currentTimeMillis()
                     val servers = DataStoreManager(this@ProxyService).loadServers()
                     AppLog.d(
@@ -465,6 +475,10 @@ class ProxyService : VpnService() {
                         socksAuth.second
                     )
                     AppLog.d(TAG, "[XRAY] запуск ядра, socks-port=${settings.socksPort}, конфиг ${config.length} симв.")
+                    if (engine is RustXrayEngine && requiresGoXrayCore(config)) {
+                        AppLog.w(TAG, "[CORE] VLESS поверх Hysteria не поддерживается xray-rust — для этого профиля выбран Go Xray-core")
+                        engine = XrayEngine(settings.socksPort)
+                    }
                     if (!engine.start(config, geoDir)) {
                         throw IllegalStateException(engine.lastError() ?: "xray-core не запустился")
                     }

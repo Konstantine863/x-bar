@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.xrayclient.app.core.XrayBackend
 import com.xrayclient.app.model.Provider
 import com.xrayclient.app.model.Server
 import com.xrayclient.app.ui.tv.TvMode
@@ -47,6 +48,11 @@ private val NOTIF_IP_KEY = booleanPreferencesKey("notif_ip")
         private val BACKGROUND_MODE_KEY = stringPreferencesKey("background_mode")
         private val BACKGROUND_URI_KEY = stringPreferencesKey("background_uri")
         private val BACKGROUND_DIM_KEY = stringPreferencesKey("background_dim")
+        private val BACKGROUND_IMAGE_OPACITY_KEY = stringPreferencesKey("background_image_opacity")
+        private val BACKGROUND_IMAGE_SCALE_KEY = stringPreferencesKey("background_image_scale")
+        private val BACKGROUND_IMAGE_OFFSET_X_KEY = stringPreferencesKey("background_image_offset_x")
+        private val BACKGROUND_IMAGE_OFFSET_Y_KEY = stringPreferencesKey("background_image_offset_y")
+        private val BACKGROUND_IMAGE_ROTATION_KEY = stringPreferencesKey("background_image_rotation")
     private val FONT_SCALE_KEY = stringPreferencesKey("font_scale")
     private val TEXT_COLOR_KEY = stringPreferencesKey("text_color")
     private val MENU_TEXT_COLOR_KEY = stringPreferencesKey("menu_text_color")
@@ -94,6 +100,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         private val TUNNEL_PER_APP_VPN_KEY = stringSetPreferencesKey("tunnel_per_app_vpn_list")
         private val TUNNEL_PER_APP_DIRECT_KEY = stringSetPreferencesKey("tunnel_per_app_direct_list")
         private val TUNNEL_ROUTING_UA_KEY = stringPreferencesKey("tunnel_routing_ua")
+        private val TUNNEL_CORE_KEY = stringPreferencesKey("tunnel_core")
         private val SHOW_SUB_RULES_KEY = booleanPreferencesKey("show_subscription_rules")
         private val TV_MODE_KEY = stringPreferencesKey("tv_mode")
 
@@ -114,6 +121,9 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         const val DEFAULT_BACKGROUND_URI = ""
         const val DEFAULT_BACKGROUND_DIM = 0.45f
         const val DEFAULT_BACKGROUND_BLUR = false
+        const val DEFAULT_BACKGROUND_IMAGE_OPACITY = 1f
+        const val DEFAULT_BACKGROUND_IMAGE_SCALE = 1f
+        const val DEFAULT_BACKGROUND_IMAGE_ROTATION = 0f
         private const val DEFAULT_PING_MODE = "group"
         private const val DEFAULT_SORT_TYPE = "without"
         const val DEFAULT_PING_METHOD = "proxy-head"
@@ -279,7 +289,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
 
     suspend fun loadBackgroundDim(): Float {
         val stored = context.dataStore.data.first()[BACKGROUND_DIM_KEY]
-        val value = stored?.toFloatOrNull()?.coerceIn(0f, 0.8f) ?: DEFAULT_BACKGROUND_DIM
+        val value = stored?.toFloatOrNull()?.coerceIn(0f, 1f) ?: DEFAULT_BACKGROUND_DIM
         AppLog.d(TAG, "loadBackgroundDim -> $value${if (stored == null) " (default)" else ""}")
         return value
     }
@@ -332,6 +342,41 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         AppLog.d(TAG, "loadBackgroundBlur -> $value${if (stored == null) " (default)" else ""}")
         return value
     }
+
+    suspend fun saveBackgroundImageOpacity(value: Float) = saveStringPref(
+        BACKGROUND_IMAGE_OPACITY_KEY, value.coerceIn(0f, 1f).toString())
+
+    suspend fun loadBackgroundImageOpacity(): Float = stringPref(
+        BACKGROUND_IMAGE_OPACITY_KEY, DEFAULT_BACKGROUND_IMAGE_OPACITY.toString()
+    ).toFloatOrNull()?.coerceIn(0f, 1f) ?: DEFAULT_BACKGROUND_IMAGE_OPACITY
+
+    suspend fun saveBackgroundImageScale(value: Float) = saveStringPref(
+        BACKGROUND_IMAGE_SCALE_KEY, value.coerceIn(1f, 3f).toString())
+
+    suspend fun loadBackgroundImageScale(): Float = stringPref(
+        BACKGROUND_IMAGE_SCALE_KEY, DEFAULT_BACKGROUND_IMAGE_SCALE.toString()
+    ).toFloatOrNull()?.coerceIn(1f, 3f) ?: DEFAULT_BACKGROUND_IMAGE_SCALE
+
+    suspend fun saveBackgroundImageOffsetX(value: Float) = saveStringPref(
+        BACKGROUND_IMAGE_OFFSET_X_KEY, value.coerceIn(-1f, 1f).toString())
+
+    suspend fun loadBackgroundImageOffsetX(): Float = stringPref(
+        BACKGROUND_IMAGE_OFFSET_X_KEY, "0.0"
+    ).toFloatOrNull()?.coerceIn(-1f, 1f) ?: 0f
+
+    suspend fun saveBackgroundImageOffsetY(value: Float) = saveStringPref(
+        BACKGROUND_IMAGE_OFFSET_Y_KEY, value.coerceIn(-1f, 1f).toString())
+
+    suspend fun loadBackgroundImageOffsetY(): Float = stringPref(
+        BACKGROUND_IMAGE_OFFSET_Y_KEY, "0.0"
+    ).toFloatOrNull()?.coerceIn(-1f, 1f) ?: 0f
+
+    suspend fun saveBackgroundImageRotation(value: Float) = saveStringPref(
+        BACKGROUND_IMAGE_ROTATION_KEY, value.coerceIn(-180f, 180f).toString())
+
+    suspend fun loadBackgroundImageRotation(): Float = stringPref(
+        BACKGROUND_IMAGE_ROTATION_KEY, "0.0"
+    ).toFloatOrNull()?.coerceIn(-180f, 180f) ?: 0f
 
     suspend fun savePingMode(mode: String) {
         AppLog.d(TAG, "savePingMode(\"$mode\")")
@@ -678,6 +723,9 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
     suspend fun loadRoutingUa(): String = stringPref(TUNNEL_ROUTING_UA_KEY, "chrome-android")
     suspend fun saveRoutingUa(value: String) = saveStringPref(TUNNEL_ROUTING_UA_KEY, value)
 
+    suspend fun loadCoreBackend(): String = stringPref(TUNNEL_CORE_KEY, XrayBackend.GO.storedValue)
+    suspend fun saveCoreBackend(value: String) = saveStringPref(TUNNEL_CORE_KEY, XrayBackend.fromStored(value).storedValue)
+
     private suspend fun stringPref(key: Preferences.Key<String>, default: String): String =
         context.dataStore.data.first()[key] ?: default
 
@@ -975,10 +1023,16 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
             TUNNEL_DNS_DOH_KEY.name to loadDnsDoh(),
             TUNNEL_LAN_KEY.name to loadLan().toString(),
             TUNNEL_ROUTING_UA_KEY.name to loadRoutingUa(),
+            TUNNEL_CORE_KEY.name to loadCoreBackend(),
             BACKGROUND_MODE_KEY.name to loadBackgroundMode(),
             BACKGROUND_URI_KEY.name to loadBackgroundUri(),
             BACKGROUND_DIM_KEY.name to loadBackgroundDim().toString(),
             BACKGROUND_BLUR_KEY.name to loadBackgroundBlur().toString(),
+            BACKGROUND_IMAGE_OPACITY_KEY.name to loadBackgroundImageOpacity().toString(),
+            BACKGROUND_IMAGE_SCALE_KEY.name to loadBackgroundImageScale().toString(),
+            BACKGROUND_IMAGE_OFFSET_X_KEY.name to loadBackgroundImageOffsetX().toString(),
+            BACKGROUND_IMAGE_OFFSET_Y_KEY.name to loadBackgroundImageOffsetY().toString(),
+            BACKGROUND_IMAGE_ROTATION_KEY.name to loadBackgroundImageRotation().toString(),
             FONT_SCALE_KEY.name to loadFontScale().toString(),
             TEXT_COLOR_KEY.name to loadTextColor().toString(),
             MENU_TEXT_COLOR_KEY.name to loadMenuTextColor().toString(),
@@ -1062,10 +1116,16 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
                 savePerAppList(raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet())
             }
             TUNNEL_ROUTING_UA_KEY.name -> saveRoutingUa(raw)
+            TUNNEL_CORE_KEY.name -> saveCoreBackend(raw)
             BACKGROUND_MODE_KEY.name -> saveBackgroundMode(raw)
             BACKGROUND_URI_KEY.name -> saveBackgroundUri(raw)
             BACKGROUND_DIM_KEY.name -> saveBackgroundDim(raw.toFloatOrNull() ?: return false)
             BACKGROUND_BLUR_KEY.name -> saveBackgroundBlur(raw.toBooleanStrictOrNull() ?: return false)
+            BACKGROUND_IMAGE_OPACITY_KEY.name -> saveBackgroundImageOpacity(raw.toFloatOrNull() ?: return false)
+            BACKGROUND_IMAGE_SCALE_KEY.name -> saveBackgroundImageScale(raw.toFloatOrNull() ?: return false)
+            BACKGROUND_IMAGE_OFFSET_X_KEY.name -> saveBackgroundImageOffsetX(raw.toFloatOrNull() ?: return false)
+            BACKGROUND_IMAGE_OFFSET_Y_KEY.name -> saveBackgroundImageOffsetY(raw.toFloatOrNull() ?: return false)
+            BACKGROUND_IMAGE_ROTATION_KEY.name -> saveBackgroundImageRotation(raw.toFloatOrNull() ?: return false)
             FONT_SCALE_KEY.name -> saveFontScale(raw.toFloatOrNull() ?: return false)
             TEXT_COLOR_KEY.name -> saveTextColor(raw.toIntOrNull() ?: return false)
             MENU_TEXT_COLOR_KEY.name -> saveMenuTextColor(raw.toIntOrNull() ?: return false)
@@ -1109,7 +1169,6 @@ private val LOG_RETENTION_DAYS_KEY = intPreferencesKey("log_retention_days")
 private val FRAGMENT_PACKETS_KEY = stringPreferencesKey("tunnel_fragment_packets")
 private val FRAGMENT_LENGTH_KEY = stringPreferencesKey("tunnel_fragment_length")
 private val FRAGMENT_INTERVAL_KEY = stringPreferencesKey("tunnel_fragment_interval")
-
 
 
 

@@ -16,12 +16,53 @@ private const val SOCKS_TIMEOUT_MS = 5000L
 private const val TAG = "XrayEngine"
 private val XRAY_INIT_LOCK = Any()
 
+/** Потоки уже остановленных ядер, которые ещё не успели завершиться. Ссылки сохраняются до выхода потока. */
+internal class RetiringWorkers<T : Any>(private val joinTimeoutMs: Long) {
+    private data class Entry<T>(val worker: T, val thread: Thread)
+    private val entries = mutableListOf<Entry<T>>()
+
+    @Synchronized
+    fun add(worker: T, thread: Thread) {
+        if (entries.none { it.worker === worker }) entries += Entry(worker, thread)
+    }
+
+    @Synchronized
+    fun hasAlive(): Boolean {
+        entries.removeAll { !it.thread.isAlive }
+        return entries.isNotEmpty()
+    }
+
+    /** Повторяет stop для каждого живого потока и ждёт ограниченное время; незавершённые остаются под наблюдением. */
+    @Synchronized
+    fun stopAndJoin(stop: (T) -> Unit): List<T> {
+        val stillAlive = mutableListOf<T>()
+        for (entry in entries.toList()) {
+            if (!entry.thread.isAlive) {
+                entries.remove(entry)
+                continue
+            }
+            runCatching { stop(entry.worker) }
+            try {
+                entry.thread.join(joinTimeoutMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                stillAlive += entry.worker
+                continue
+            }
+            if (entry.thread.isAlive) stillAlive += entry.worker else entries.remove(entry)
+        }
+        return stillAlive
+    }
+}
+
 /**
  * Управление встроенным xray-core (libv2ray.aar).
  * startLoop блокирующий, поэтому ядро живёт в отдельном потоке.
  * socksPort позволяет поднимать отдельный экземпляр для замера пинга.
  */
-class XrayEngine(private val socksPort: Int = SOCKS_PORT) {
+class XrayEngine(private val socksPort: Int = SOCKS_PORT) : XrayCoreEngine {
+
+    private val retiring = RetiringWorkers<CoreController>(joinTimeoutMs = 2000)
 
     init {
         AppLog.d(TAG, "[XRAY] создан экземпляр XrayEngine (SOCKS $socksPort)")
@@ -59,10 +100,15 @@ class XrayEngine(private val socksPort: Int = SOCKS_PORT) {
 
     /** Запускает ядро и ждёт до 5 секунд, пока поднимется SOCKS-порт. */
     @Synchronized
-    fun start(config: String, geoDir: String? = null): Boolean {
+    override fun start(config: String, geoDir: String?): Boolean {
         AppLog.i(TAG, "[XRAY] start: конфиг ${config.length} симв., geo=$geoDir")
         logBalancers(config)
         stop()
+        if (retiring.hasAlive()) {
+            lastError = "предыдущее ядро xray-core ещё завершается"
+            AppLog.w(TAG, "[XRAY] start отменён: поток предыдущего ядра ещё жив")
+            return false
+        }
 
         if (geoDir != null) {
             try {
@@ -121,42 +167,43 @@ class XrayEngine(private val socksPort: Int = SOCKS_PORT) {
     }
 
     @Synchronized
-    fun stop() {
+    override fun stop() {
         val core = controller
-        if (core == null) {
+        val runningThread = thread
+        if (core == null && !retiring.hasAlive()) {
             AppLog.d(TAG, "[XRAY] stop: ядро не запущено")
             return
         }
-        AppLog.i(TAG, "[XRAY] stop: остановка ядра (thread=${thread?.name})")
+        AppLog.i(TAG, "[XRAY] stop: остановка ядра (thread=${runningThread?.name})")
         controller = null
+        thread = null
         val stoppedAt = System.currentTimeMillis()
+        if (core != null) {
+            if (runningThread != null) retiring.add(core, runningThread) else requestStop(core)
+        }
+        val stillAlive = retiring.stopAndJoin(::requestStop)
+        if (stillAlive.isNotEmpty()) {
+            AppLog.w(TAG, "[XRAY] ${stillAlive.size} поток(ов) xray-core ещё завершаются; ссылки сохранены для повторной остановки")
+        }
+        AppLog.d(TAG, "[XRAY] stop: обработано за ${System.currentTimeMillis() - stoppedAt} мс")
+    }
+
+    private fun requestStop(core: CoreController) {
+        val startedAt = System.currentTimeMillis()
         try {
             core.stopLoop()
-            AppLog.d(TAG, "[XRAY] stopLoop() за ${System.currentTimeMillis() - stoppedAt} мс")
+            AppLog.d(TAG, "[XRAY] stopLoop() за ${System.currentTimeMillis() - startedAt} мс")
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            AppLog.e(TAG, "[XRAY] stopLoop прерван", e)
         } catch (e: Exception) {
             AppLog.e(TAG, "[XRAY] stopLoop ошибка", e)
         }
-        val t = thread
-        if (t != null) {
-            try {
-                t.join(2000)
-                if (t.isAlive) {
-                    AppLog.w(TAG, "[XRAY] поток xray-core не завершился за 2000 мс")
-                } else {
-                    AppLog.d(TAG, "[XRAY] поток xray-core завершён")
-                }
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                AppLog.w(TAG, "[XRAY] join прерван", e)
-            }
-        }
-        thread = null
-        AppLog.d(TAG, "[XRAY] stop: освобождено за ${System.currentTimeMillis() - stoppedAt} мс")
     }
 
     /** (upload, download) в байтах по всем outbound-статистикам ядра. */
     @Synchronized
-    fun traffic(): Pair<Long, Long> {
+    override fun traffic(): Pair<Long, Long> {
         val core = controller
         if (core == null) {
             AppLog.d(TAG, "[TRAFFIC] query: ядро не запущено, возвращаю 0/0")
@@ -193,11 +240,11 @@ class XrayEngine(private val socksPort: Int = SOCKS_PORT) {
         }
     }
 
-    fun lastError(): String? = lastError
+    override fun lastError(): String? = lastError
 
     /** Состояние ядра из нативной библиотеки. */
     @Synchronized
-    fun isRunning(): Boolean {
+    override fun isRunning(): Boolean {
         val core = controller
         if (core == null) {
             AppLog.d(TAG, "[XRAY] getIsRunning: ядро не запущено")
