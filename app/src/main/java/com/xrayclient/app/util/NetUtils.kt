@@ -3,8 +3,8 @@ package com.xrayclient.app.util
 import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -14,7 +14,6 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
-import java.util.concurrent.Executors
 
 private const val TAG = "Ping"
 private const val DEFAULT_TIMEOUT_MS = 1500
@@ -26,12 +25,6 @@ private const val SOCKS_PORT = 10808
  * Для TLS/xhttp/grpc этого достаточно, чтобы отличить живой узел от мёртвого.
  */
 object NetPing {
-
-    // HttpURLConnection блокирующий: обычный Dispatchers.IO даёт всего 64 потока,
-    // поэтому для массового пинга узлов нужен собственный пул.
-    private val probeDispatcher = Executors.newFixedThreadPool(384) { runnable ->
-        Thread(runnable, "xbar-ping-probe").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
 
     /**
      * Латентность в миллисекундах или null, если соединение не установилось.
@@ -107,31 +100,53 @@ object NetPing {
         timeoutMs: Int = 5000,
         mode: String = "double",
         label: String = if (socksPort != null) "через SOCKS $socksPort" else "через VPN"
-    ): Long? = withContext(probeDispatcher) {
+    ): Long? = httpProbeOn(Dispatchers.IO, url, method, socksPort, timeoutMs, mode, label)
+
+    /** Запросы занимают потоки только на время блокирующего ввода-вывода; ожидание «double» поток не удерживает. */
+    internal suspend fun httpProbeOn(
+        dispatcher: CoroutineDispatcher,
+        url: String,
+        method: String,
+        socksPort: Int?,
+        timeoutMs: Int,
+        mode: String,
+        label: String,
+    ): Long? {
         val m = if (method.equals("HEAD", ignoreCase = true)) "HEAD" else "GET"
         val ms = when (mode) {
-            "keepalive" -> {
-                val first = requestOnce(url, m, socksPort, timeoutMs, keepAlive = true)
+            "keepalive" -> withContext(dispatcher) {
+                val first = requestOnceBlocking(url, m, socksPort, timeoutMs, keepAlive = true)
                 if (first == null) null
-                else requestOnce(url, m, socksPort, timeoutMs, keepAlive = true) ?: first
+                else requestOnceBlocking(url, m, socksPort, timeoutMs, keepAlive = true) ?: first
             }
             "double" -> coroutineScope {
                 listOf(
-                    async(probeDispatcher) { requestOnce(url, m, socksPort, timeoutMs, keepAlive = false) },
-                    async(probeDispatcher) { requestOnce(url, m, socksPort, timeoutMs, keepAlive = false) }
+                    async { requestOnce(url, m, socksPort, timeoutMs, keepAlive = false, dispatcher = dispatcher) },
+                    async { requestOnce(url, m, socksPort, timeoutMs, keepAlive = false, dispatcher = dispatcher) }
                 ).awaitAll().filterNotNull().minOrNull()
             }
-            else -> requestOnce(url, m, socksPort, timeoutMs, keepAlive = false)
+            else -> requestOnce(url, m, socksPort, timeoutMs, keepAlive = false, dispatcher = dispatcher)
         }
         if (ms != null) {
             AppLog.d(TAG, "$m $url -> ${ms}мс ($label)")
         } else {
             AppLog.d(TAG, "$m $url -> недоступен ($label)")
         }
-        ms
+        return ms
     }
 
-    private fun requestOnce(
+    private suspend fun requestOnce(
+        url: String,
+        method: String,
+        socksPort: Int?,
+        timeoutMs: Int,
+        keepAlive: Boolean,
+        dispatcher: CoroutineDispatcher,
+    ): Long? = withContext(dispatcher) {
+        requestOnceBlocking(url, method, socksPort, timeoutMs, keepAlive)
+    }
+
+    private fun requestOnceBlocking(
         url: String,
         method: String,
         socksPort: Int?,

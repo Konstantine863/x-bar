@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -37,18 +38,38 @@ import kotlinx.coroutines.withContext
 sealed interface BackgroundStyle {
     data object Default : BackgroundStyle
     data object Accent : BackgroundStyle
-    data class Custom(val uri: String, val dim: Float = 0.45f, val blur: Boolean = false) : BackgroundStyle
+    data class Custom(
+        val uri: String,
+        val dim: Float = 0.45f,
+        val blur: Boolean = false,
+        val opacity: Float = 1f,
+        val scale: Float = 1f,
+        val offsetX: Float = 0f,
+        val offsetY: Float = 0f,
+        val rotation: Float = 0f
+    ) : BackgroundStyle
 }
 
 /** Текущий фон; XrayBackground читает его, чтобы пропустить картинку под звёздный слой. */
 val LocalBackgroundStyle = staticCompositionLocalOf<BackgroundStyle> { BackgroundStyle.Default }
 
 /** Собирает [BackgroundStyle] из сохранённых настроек DataStore. */
-fun backgroundStyleOf(mode: String, uri: String, dim: Float, blur: Boolean): BackgroundStyle =
+fun backgroundStyleOf(
+    mode: String, uri: String, dim: Float, blur: Boolean,
+    imageOpacity: Float = 1f, imageScale: Float = 1f, imageOffsetX: Float = 0f,
+    imageOffsetY: Float = 0f, imageRotation: Float = 0f
+): BackgroundStyle =
     when (mode) {
         "accent" -> BackgroundStyle.Accent
         "custom" -> if (uri.isNotBlank()) {
-            BackgroundStyle.Custom(uri, dim, blur)
+            BackgroundStyle.Custom(
+                uri = uri, dim = dim.coerceIn(0f, 1f), blur = blur,
+                opacity = imageOpacity.coerceIn(0f, 1f),
+                scale = imageScale.coerceIn(1f, 3f),
+                offsetX = imageOffsetX.coerceIn(-1f, 1f),
+                offsetY = imageOffsetY.coerceIn(-1f, 1f),
+                rotation = imageRotation.coerceIn(-180f, 180f)
+            )
         } else {
             BackgroundStyle.Default
         }
@@ -150,12 +171,17 @@ fun XrayClientTheme(
                         BackgroundImage(
                             uri = custom.uri,
                             blur = custom.blur,
+                            opacity = custom.opacity,
+                            scale = custom.scale,
+                            offsetX = custom.offsetX,
+                            offsetY = custom.offsetY,
+                            rotation = custom.rotation,
                             modifier = Modifier.fillMaxSize()
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = custom.dim.coerceIn(0f, 0.8f)))
+                                .background(Color.Black.copy(alpha = custom.dim.coerceIn(0f, 1f)))
                         )
                     }
                 }
@@ -172,6 +198,11 @@ internal fun BackgroundImage(
     uri: String,
     modifier: Modifier = Modifier,
     blur: Boolean = false,
+    opacity: Float = 1f,
+    scale: Float = 1f,
+    offsetX: Float = 0f,
+    offsetY: Float = 0f,
+    rotation: Float = 0f,
     maxSize: Int = 1920
 ) {
     val context = LocalContext.current
@@ -191,7 +222,13 @@ internal fun BackgroundImage(
     Image(
         bitmap = bitmap,
         contentDescription = null,
-        modifier = modifier.then(blurModifier),
+        modifier = modifier.graphicsLayer {
+            scaleX = scale; scaleY = scale
+            rotationZ = rotation
+            translationX = offsetX * this.size.width * 0.5f
+            translationY = offsetY * this.size.height * 0.5f
+            alpha = opacity.coerceIn(0f, 1f)
+        }.then(blurModifier),
         contentScale = ContentScale.Crop
     )
 }

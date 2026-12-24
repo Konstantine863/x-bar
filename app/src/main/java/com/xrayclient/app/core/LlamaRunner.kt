@@ -1,6 +1,7 @@
 package com.xrayclient.app.core
 
 import android.content.Context
+import android.os.Build
 import com.xrayclient.app.util.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -8,6 +9,67 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+/** Единственный процесс llama.cpp: второй запуск отклоняется, старый владелец не может снять регистрацию нового. */
+internal class SingleProcessOwner(
+    private val terminateTimeoutMs: Long = 1000L,
+    private val forceTerminate: (Process) -> Unit = { target ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) target.destroyForcibly() else target.destroy()
+    },
+) {
+    private val lock = Any()
+    private var process: Process? = null
+
+    fun launch(factory: () -> Process): Process? = synchronized(lock) {
+        if (process != null) return null
+        factory().also { process = it }
+    }
+
+    fun release(started: Process) {
+        synchronized(lock) {
+            if (process === started && !isAlive(started)) process = null
+        }
+    }
+
+    fun terminateRunning() {
+        val current = synchronized(lock) { process } ?: return
+        terminate(current)
+        synchronized(lock) {
+            if (process === current && !isAlive(current)) process = null
+        }
+    }
+
+    private fun terminate(target: Process) {
+        if (!isAlive(target)) return
+        runCatching { target.destroy() }
+        if (waitForExit(target)) return
+        // destroyForcibly появился в API 26; на более старых Android остаётся destroy().
+        runCatching { forceTerminate(target) }
+        waitForExit(target)
+    }
+
+    private fun waitForExit(target: Process): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(terminateTimeoutMs)
+        while (isAlive(target)) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0L) return false
+            try {
+                Thread.sleep(TimeUnit.NANOSECONDS.toMillis(remaining).coerceIn(1L, 20L))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return !isAlive(target)
+            }
+        }
+        return true
+    }
+
+    // exitValue() есть на всех поддерживаемых API, в отличие от Process.isAlive()/waitFor(timeout).
+    private fun isAlive(target: Process): Boolean = runCatching {
+        target.exitValue()
+        false
+    }.getOrDefault(true)
+}
 
 /**
  * Локальный запуск GGUF-модели через llama.cpp (бинарь llama-completion из APK).
@@ -99,19 +161,24 @@ object LlamaRunner {
         AppLog.i(TAG, "запуск: ${command.joinToString(" ").take(300)}")
 
         val process = try {
-            ProcessBuilder(command)
-                .directory(context.filesDir)
-                .redirectErrorStream(true)
-                .apply {
-                    environment()["LD_LIBRARY_PATH"] =
-                        context.applicationInfo.nativeLibraryDir
-                }
-                .start()
+            processOwner.launch {
+                ProcessBuilder(command)
+                    .directory(context.filesDir)
+                    .redirectErrorStream(true)
+                    .apply {
+                        environment()["LD_LIBRARY_PATH"] =
+                            context.applicationInfo.nativeLibraryDir
+                    }
+                    .start()
+            }
         } catch (t: Throwable) {
             AppLog.e(TAG, "не удалось запустить бинарь", t)
             return@withContext Result.failure(t)
         }
-        runningProcess = process
+        if (process == null) {
+            AppLog.w(TAG, "запуск отклонён: llama-completion уже выполняется")
+            return@withContext Result.failure(IllegalStateException("llama-completion уже запущен"))
+        }
 
         val output = StringBuilder()
         try {
@@ -132,8 +199,8 @@ object LlamaRunner {
             }
             process.waitFor()
         } finally {
-            runCatching { process.destroy() }
-            runningProcess = null
+            processOwner.terminateRunning()
+            processOwner.release(process)
         }
 
         val text = clean(output.toString())
@@ -227,13 +294,10 @@ object LlamaRunner {
             .trim(' ', ':', '\n', '>')
     }
 
-    /** Текущий выполняющийся процесс llama-completion: для очистки при уничтожении сервиса. */
-    @Volatile
-    private var runningProcess: Process? = null
+    private val processOwner = SingleProcessOwner()
 
-    /** Уничтожает выполняющийся процесс llama-completion, если он ещё жив. */
+    /** Останавливает текущий llama-completion и при необходимости добивает его после таймаута. */
     fun destroyRunningProcess() {
-        runningProcess?.let { runCatching { it.destroy() } }
-        runningProcess = null
+        processOwner.terminateRunning()
     }
 }

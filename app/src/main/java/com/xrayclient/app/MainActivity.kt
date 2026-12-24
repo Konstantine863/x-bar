@@ -92,7 +92,12 @@ class MainActivity : ComponentActivity() {
                     mode = dataStoreManager.loadBackgroundMode(),
                     uri = dataStoreManager.loadBackgroundUri(),
                     dim = dataStoreManager.loadBackgroundDim(),
-                    blur = dataStoreManager.loadBackgroundBlur()
+                    blur = dataStoreManager.loadBackgroundBlur(),
+                    imageOpacity = dataStoreManager.loadBackgroundImageOpacity(),
+                    imageScale = dataStoreManager.loadBackgroundImageScale(),
+                    imageOffsetX = dataStoreManager.loadBackgroundImageOffsetX(),
+                    imageOffsetY = dataStoreManager.loadBackgroundImageOffsetY(),
+                    imageRotation = dataStoreManager.loadBackgroundImageRotation()
                 )
             )
         }
