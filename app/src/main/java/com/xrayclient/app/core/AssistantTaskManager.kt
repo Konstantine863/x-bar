@@ -54,7 +54,9 @@ object AssistantTaskManager {
         val requestId: Long,
         val question: String,
         val diagnostics: String,
-        val maxTokens: Int
+        val maxTokens: Int,
+        /** Модель, выбранная при старте: удаление из списка не подменит её другим движком. */
+        val model: AiModel? = null
     )
 
     private val _state = MutableStateFlow(State())
@@ -145,7 +147,10 @@ object AssistantTaskManager {
         if (_state.value.status == Status.RUNNING) return false
         val ctx = context.applicationContext
         appContext = ctx
-        val request = PendingRequest(++lastRequestId, question.trim(), diagnostics, maxTokens)
+        val request = PendingRequest(
+            ++lastRequestId, question.trim(), diagnostics, maxTokens,
+            OfflineAgent.modelById(ctx, OfflineAgent.selectedId(ctx))
+        )
         pending = request
         // Буфер процесса принадлежит запросу: новый запрос начинает его с нуля (FR-016).
         clearProcessBuffer()
@@ -171,20 +176,25 @@ object AssistantTaskManager {
     }
 
     /**
-     * Выполняет сохранённый запрос через LlamaRunner. Вызывается из
+     * Выполняет сохранённый запрос через API ручной модели или локальный LlamaRunner. Вызывается из
      * AssistantInferenceService на Dispatchers.IO; повторный вызов без запроса — no-op.
      */
     suspend fun executePending(context: Context) {
         val request = pending ?: return
         pending = null
         appContext = context.applicationContext
-        val result = LlamaRunner.ask(
-            context = context,
-            question = request.question,
-            diagnostics = request.diagnostics,
-            maxTokens = request.maxTokens,
-            onProcessLine = ::appendProcessLine
-        )
+        val model = request.model ?: OfflineAgent.modelById(context, OfflineAgent.selectedId(context))
+        val result = if (model.custom && model.remoteModel.isNotBlank()) {
+            RemoteModelClient.ask(model, request.question, request.diagnostics, request.maxTokens)
+        } else {
+            LlamaRunner.ask(
+                context = context,
+                question = request.question,
+                diagnostics = request.diagnostics,
+                maxTokens = request.maxTokens,
+                onProcessLine = ::appendProcessLine
+            )
+        }
         result.fold(
             onSuccess = { complete(request, it) },
             onFailure = { fail(context.applicationContext, request, it.message ?: it.javaClass.simpleName) }

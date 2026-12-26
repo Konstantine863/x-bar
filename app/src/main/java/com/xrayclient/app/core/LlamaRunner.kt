@@ -253,7 +253,7 @@ object LlamaRunner {
      * Вопрос пользователя + диагностика (находки правил и хвост лога).
      * Бюджет диагностики уже применён в AssistantDiagnostics — здесь не обрезаем.
      */
-    private fun composeUserMessage(question: String, diagnostics: String): String {
+    internal fun composeUserMessage(question: String, diagnostics: String): String {
         val ctx = diagnostics.trim()
         if (ctx.isEmpty()) return question.trim()
         return buildString {
