@@ -23,11 +23,8 @@ object RemoteModelClient {
     private const val TAG = "RemoteModelClient"
     private const val READ_TIMEOUT_MS = 180_000
     private const val MAX_ERROR_CHARS = 300
-    private const val SYSTEM_PROMPT =
-        "Ты — ИИ-помощник приложения BAR-COM (VPN-клиент для Android). " +
-            "Помогаешь разбирать проблемы подключения по логу и настройкам приложения. " +
-            "Отвечай кратко, по-русски, по делу. Не выдумывай факты: если данных в контексте не хватает — так и скажи."
-
+    internal const val TRUNCATION_NOTICE =
+        "\n\n⚠️ Ответ остановлен по лимиту токенов и может быть неполным. Увеличьте лимит ответа или задайте более узкий вопрос."
     internal fun chatEndpoint(url: String): String {
         val base = url.trim().trimEnd('/')
         return when {
@@ -43,7 +40,13 @@ object RemoteModelClient {
     }
 
     /** Один вопрос и диагностика — один ответ; локальный LlamaRunner для API-моделей не запускается. */
-    suspend fun ask(model: AiModel, question: String, diagnostics: String, maxTokens: Int): Result<String> =
+    suspend fun ask(
+        model: AiModel,
+        question: String,
+        diagnostics: String,
+        maxTokens: Int,
+        answerLevel: AnswerLevel = AnswerLevel.SIMPLE
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             if (model.remoteModel.isBlank()) {
                 return@withContext Result.failure(IllegalStateException("не указано имя модели на сервере"))
@@ -55,7 +58,9 @@ object RemoteModelClient {
                     put("messages", buildJsonArray {
                         add(buildJsonObject {
                             put("role", kotlinx.serialization.json.JsonPrimitive("system"))
-                            put("content", kotlinx.serialization.json.JsonPrimitive(SYSTEM_PROMPT))
+                            put("content", kotlinx.serialization.json.JsonPrimitive(
+                                AssistantResponseProfile.systemPrompt(answerLevel, local = false)
+                            ))
                         })
                         add(buildJsonObject {
                             put("role", kotlinx.serialization.json.JsonPrimitive("user"))
@@ -105,7 +110,10 @@ object RemoteModelClient {
                     if (message.isEmpty()) {
                         throw IOException("API не вернул текст ответа (проверьте лимит токенов и имя модели)")
                     }
-                    message
+                    val finishReason = runCatching {
+                        Json.parseToJsonElement(response).jsonObject["choices"]?.jsonArray?.first()?.jsonObject?.get("finish_reason")?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    if (finishReason == "length") message + TRUNCATION_NOTICE else message
                 })
             }, "xbar-remote-model").apply { isDaemon = true; start() }
             continuation.invokeOnCancellation {
