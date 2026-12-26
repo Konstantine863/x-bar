@@ -276,7 +276,7 @@
     <string name="assistant_question_errors">Объясни все ошибки и предупреждения из лога простыми словами и что сделать?</string>
     <string name="assistant_question_all_logs">Проанализируй весь лог за период и скажи, что мешает подключению.</string>
     <string name="assistant_background_hint">Модель считает в фоне. Можно свернуть приложение — пришлём уведомление с ответом.</string>
-    <string name="assistant_notify_title">Помощник BAR-COM</string>
+    <string name="assistant_notify_title">Помощник X-BAR</string>
     <string name="assistant_fgs_title">Помощник думает…</string>
     <string name="assistant_fgs_text">Локальная модель обрабатывает запрос в фоне.</string>
     <string name="assistant_notify_text">Ответ готов. Нажмите, чтобы открыть помощника.</string>

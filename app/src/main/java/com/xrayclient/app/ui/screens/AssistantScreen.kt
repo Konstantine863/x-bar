@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,24 +53,33 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.xrayclient.app.R
 import com.xrayclient.app.core.AssistantDiagnostics
 import com.xrayclient.app.core.AssistantFinding
 import com.xrayclient.app.core.AssistantTaskManager
+import com.xrayclient.app.core.AnswerLevel
+import com.xrayclient.app.core.AssistantResponseProfile
 import com.xrayclient.app.core.LogPeriod
 import com.xrayclient.app.core.ModelTier
 import com.xrayclient.app.core.AiModel
 import com.xrayclient.app.core.OfflineAgent
+import com.xrayclient.app.core.RemoteModelMetadata
 import com.xrayclient.app.core.RulesAssistant
 import com.xrayclient.app.core.Severity
 import com.xrayclient.app.data.DataStoreManager
@@ -103,6 +115,10 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var downloadError by remember { mutableStateOf<String?>(null) }
     var checkingModelId by remember { mutableStateOf<String?>(null) }
     var modelCheck by remember { mutableStateOf<ModelCheckUi?>(null) }
+    var answerLevel by remember { mutableStateOf(AnswerLevel.SIMPLE) }
+    var editingModelId by remember { mutableStateOf<String?>(null) }
+    var loadingDefaultsFor by remember { mutableStateOf<String?>(null) }
+    var metadataNotice by remember { mutableStateOf<ModelMetadataUi?>(null) }
 
     var question by remember { mutableStateOf("") }
     // Состояние помощника живёт в AssistantTaskManager (scope приложения): ответ
@@ -204,20 +220,18 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
 
-    fun checkModel() {
+    fun checkModel(targetId: String) {
         if (downloading || checkingModelId != null) return
-        val model = models.firstOrNull { it.id == selectedModelId }?.takeIf { it.custom } ?: return
+        val model = models.firstOrNull { it.id == targetId }?.takeIf { it.custom } ?: return
         checkingModelId = model.id
         modelCheck = null
         scope.launch {
             try {
                 val result = OfflineAgent.checkAvailability(model)
-                if (selectedModelId == model.id) {
-                    modelCheck = result.fold(
-                        onSuccess = { ms -> ModelCheckUi(model.id, true, "Модель доступна · HTTP 200 · $ms мс") },
-                        onFailure = { e -> ModelCheckUi(model.id, false, "Модель недоступна: ${modelCheckError(e)}") }
-                    )
-                }
+                modelCheck = result.fold(
+                    onSuccess = { ms -> ModelCheckUi(model.id, true, modelAvailabilityMessage(ms)) },
+                    onFailure = { e -> ModelCheckUi(model.id, false, "Модель недоступна: ${modelCheckError(e)}") }
+                )
             } finally {
                 if (checkingModelId == model.id) checkingModelId = null
             }
@@ -240,13 +254,87 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
      * продолжается в foreground-сервисе — переживает уход в фон и пересоздание экрана.
      * Повторная отправка блокируется (в экране и single-flight'ом менеджера).
      */
-    fun ask(questionText: String, maxTokens: Int = 192, diagnostics: suspend () -> String) {
+    val selectedModel = models.firstOrNull { it.id == selectedModelId }
+    val selectedApiModel = selectedModel?.takeIf { it.custom && it.remoteModel.isNotBlank() }
+
+    // Для ручной API-модели без сохранённого контекста один раз запрашиваем /models и /props.
+    // Автозагрузка дополняет только пустые поля; ручные значения не перезаписываются.
+    LaunchedEffect(selectedApiModel?.id, selectedApiModel?.contextTokens) {
+        val api = selectedApiModel ?: return@LaunchedEffect
+        if (api.contextTokens != null) return@LaunchedEffect
+        loadingDefaultsFor = api.id
+        metadataNotice = null
+        try {
+            RemoteModelMetadata.fetch(api).fold(
+                onSuccess = { defaults ->
+                    OfflineAgent.savePublishedLimits(context, api.id, defaults).fold(
+                        onSuccess = { updated ->
+                            refreshModelState()
+                            val loaded = buildList {
+                                if (updated.contextTokens != api.contextTokens) {
+                                    updated.contextTokens?.let { add("контекст ${formatTokenCount(it)}") }
+                                }
+                                if (updated.maxTokens != api.maxTokens) {
+                                    updated.maxTokens?.let { add("лимит ответа ${formatTokenCount(it)}") }
+                                }
+                            }
+                            metadataNotice = if (loaded.isNotEmpty()) {
+                                ModelMetadataUi(
+                                    modelId = api.id,
+                                    message = "Параметры API получены с сервера: ${loaded.joinToString(", ")}." +
+                                        if (updated.maxTokens == null && defaults.maxTokens == null) {
+                                            " Лимит ответа сервер не опубликовал — его можно задать вручную кнопкой с карандашом рядом с моделью."
+                                        } else "",
+                                    warning = false
+                                )
+                            } else {
+                                ModelMetadataUi(
+                                    api.id,
+                                    "Сервер не сообщил подходящих значений параметров — задайте их вручную кнопкой с карандашом рядом с моделью.",
+                                    warning = true
+                                )
+                            }
+                        },
+                        onFailure = { t ->
+                            metadataNotice = ModelMetadataUi(
+                                api.id,
+                                "Не удалось сохранить параметры API: ${modelCheckError(t)}. Их можно задать вручную кнопкой с карандашом рядом с моделью.",
+                                warning = true
+                            )
+                        }
+                    )
+                },
+                onFailure = { t ->
+                    metadataNotice = ModelMetadataUi(
+                        api.id,
+                    "Не удалось загрузить параметры API: ${modelCheckError(t)}. Их можно задать вручную кнопкой с карандашом рядом с моделью.",
+                        warning = true
+                    )
+                }
+            )
+        } finally {
+            if (loadingDefaultsFor == api.id) loadingDefaultsFor = null
+        }
+    }
+
+    /** Бюджет лога зависит от профиля и лимитов выбранной модели, а не только от размера экрана. */
+    fun diagnosticsBudget(baseBudget: Int, longAnswer: Boolean): Int {
+        val output = AssistantResponseProfile.generationLimit(
+            answerLevel, longAnswer,
+            configuredMaxTokens = selectedApiModel?.maxTokens,
+            contextTokens = selectedApiModel?.contextTokens
+        )
+        return AssistantResponseProfile.diagnosticsBudgetChars(baseBudget, selectedApiModel?.contextTokens, output)
+    }
+
+    fun ask(questionText: String, longAnswer: Boolean = false, diagnostics: suspend () -> String) {
         if (asking) return
         localAnswer = null
         AssistantTaskManager.askAsync(
             context = context,
             question = questionText,
-            maxTokens = maxTokens,
+            answerLevel = answerLevel,
+            longAnswer = longAnswer,
             diagnostics = diagnostics
         )
     }
@@ -254,13 +342,11 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     fun askModel() {
         val q = question.trim()
         if (asking || q.isEmpty()) return
-        if (IDENTITY_QUESTION.containsMatchIn(q)) {
-            localAnswer = IDENTITY_ANSWER
-            return
-        }
+        val technical = shouldAttachConnectionDiagnostics(q)
+        val budget = diagnosticsBudget(ASK_DIAGNOSTICS_BUDGET, longAnswer = false)
         ask(questionText = q) {
-            if (TECHNICAL_QUESTION.containsMatchIn(q)) {
-                diagnosticsFor(context, findings, logPeriod, errorsOnly = false)
+            if (technical) {
+                diagnosticsFor(context, findings, logPeriod, errorsOnly = false, budgetChars = budget)
             } else {
                 ""
             }
@@ -271,8 +357,9 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     fun askAboutLastError() {
         if (asking) return
         question = "Объясни последнюю ошибку из лога простыми словами и что сделать?"
+        val budget = diagnosticsBudget(LAST_ERROR_DIAGNOSTICS_BUDGET, longAnswer = false)
         ask(questionText = question) {
-            diagnosticsFor(context, findings, logPeriod, errorsOnly = false, budgetChars = 2500)
+            diagnosticsFor(context, findings, logPeriod, errorsOnly = false, budgetChars = budget)
         }
     }
 
@@ -281,11 +368,11 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         if (asking) return
         val text = context.getString(R.string.assistant_question_errors)
         question = text
-        // FR-007: анализ логов не должен обрезаться лимитом 192 токена — явный бюджет генерации.
-        ask(questionText = text, maxTokens = ANALYSIS_MAX_TOKENS) {
+        val budget = diagnosticsBudget(ANALYSIS_DIAGNOSTICS_BUDGET, longAnswer = true)
+        ask(questionText = text, longAnswer = true) {
             diagnosticsFor(
                 context, findings, logPeriod,
-                errorsOnly = true, budgetChars = ANALYSIS_DIAGNOSTICS_BUDGET
+                errorsOnly = true, budgetChars = budget
             )
         }
     }
@@ -295,10 +382,11 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         if (asking) return
         val text = context.getString(R.string.assistant_question_all_logs)
         question = text
-        ask(questionText = text, maxTokens = ANALYSIS_MAX_TOKENS) {
+        val budget = diagnosticsBudget(ANALYSIS_DIAGNOSTICS_BUDGET, longAnswer = true)
+        ask(questionText = text, longAnswer = true) {
             diagnosticsFor(
                 context, findings, logPeriod,
-                errorsOnly = false, budgetChars = ANALYSIS_DIAGNOSTICS_BUDGET
+                errorsOnly = false, budgetChars = budget
             )
         }
     }
@@ -307,6 +395,7 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         refreshModelState()
         runCheck()
         showProcessLog = dataStoreManager.loadDevShowModelProcess()
+        answerLevel = dataStoreManager.loadAssistantAnswerLevel()
     }
 
     XrayBackground(modifier = modifier) {
@@ -356,8 +445,10 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     downloadedIds = downloadedIds,
                     modelBytes = modelBytes,
                     downloading = downloading,
-                    checking = checkingModelId != null,
+                    checkingId = checkingModelId,
                     checkResult = modelCheck,
+                    loadingDefaults = loadingDefaultsFor == selectedModelId,
+                    metadataNotice = metadataNotice?.takeIf { it.modelId == selectedModelId },
                     downloadedBytes = downloadedBytes,
                     totalBytes = totalBytes,
                     error = downloadError,
@@ -369,8 +460,12 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                         }
                     },
                     onDownload = ::startDownload,
-                    onCheck = ::checkModel,
+                    onCheck = { id -> checkModel(id) },
                     onAddModel = { showAddModelDialog = true },
+                    onEditModel = { id ->
+                        if (id == selectedModelId) metadataNotice = null
+                        editingModelId = id
+                    },
                     onDelete = {
                         OfflineAgent.delete(context, selectedModelId)
                         refreshModelState()
@@ -401,8 +496,28 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     )
                 }
 
-                val remoteModel = models.firstOrNull { it.id == selectedModelId }
-                    ?.takeIf { it.custom }?.remoteModel.orEmpty()
+                val editingManualModel = models.firstOrNull { it.id == editingModelId }?.takeIf { it.custom }
+                if (editingManualModel != null) {
+                    EditCustomModelDialog(
+                        model = editingManualModel,
+                        onDismiss = { editingModelId = null },
+                        onSave = { name, url, apiKey, remoteModel, contextTokens, maxTokens ->
+                            OfflineAgent.updateCustomModel(
+                                context, editingManualModel.id, name, url, apiKey, remoteModel,
+                                contextTokens, maxTokens
+                            ).fold(
+                                onSuccess = {
+                                    editingModelId = null
+                                    refreshModelState()
+                                    null
+                                },
+                                onFailure = { it.message ?: "Не удалось сохранить модель" }
+                            )
+                        }
+                    )
+                }
+
+                val remoteModel = selectedApiModel?.remoteModel.orEmpty()
                 ModelChatCard(
                     available = modelDownloaded || remoteModel.isNotBlank(),
                     remote = remoteModel.isNotBlank(),
@@ -410,6 +525,13 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     answer = answer,
                     asking = asking,
                     backgroundHint = backgroundHint,
+                    answerLevel = answerLevel,
+                    onAnswerLevelChange = { level ->
+                        answerLevel = level
+                        scope.launch { dataStoreManager.saveAssistantAnswerLevel(level) }
+                    },
+                    remoteMaxTokens = selectedApiModel?.maxTokens,
+                    remoteContextTokens = selectedApiModel?.contextTokens,
                     onQuestionChange = { question = it },
                     onAsk = ::askModel,
                     onExplainLastError = ::askAboutLastError,
@@ -427,22 +549,14 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-/** Вопросы про саму модель: отвечаем из кода — маленькая модель врёт про себя. */
-private val IDENTITY_QUESTION = Regex(
-    "что ты за модель|что ты за ии|кто ты|какая ты модель|какая модель|" +
-        "chto ty|kto ty|what model|who are you|what are you|which model",
-    RegexOption.IGNORE_CASE
-)
-
-private const val IDENTITY_ANSWER =
-    "Я локальный помощник BAR-COM: модель Qwen2.5 (GGUF) через llama.cpp, работает офлайн на этом телефоне. " +
-        "Без доступа к интернету. Разбираю проблемы подключения по логу и настройкам приложения."
-
-/** Находки правил + хвост лога: модель должна отвечать по реальным данным, а не вслепую. */
+/** Логи X-BAR подмешиваем к свободному вопросу только при явной связи с VPN или приложением. */
 private val TECHNICAL_QUESTION = Regex(
-    "vpn|подключ|туннел|прокси|пинг|узел|сервер|групп|лог|ошибк|не работ|блокир|tls|dns|трафик|amnezia|амнез|wireguard|\\bwg\\b",
+    "vpn|x[- ]?bar|туннел|прокси|\\bproxy\\b|amnezia|амнез|wireguard|\\bwg\\b|vless|vmess|trojan|shadowsocks|hysteria|xray|sing-box|split.?tunnel|socks|подписк|маршрутиз|tun-режим|\\btun\\b|\\bdns\\b|\\btls\\b",
     RegexOption.IGNORE_CASE
 )
+
+internal fun shouldAttachConnectionDiagnostics(question: String): Boolean =
+    TECHNICAL_QUESTION.containsMatchIn(question)
 
 private suspend fun diagnosticsFor(
     context: android.content.Context,
@@ -548,6 +662,9 @@ private fun FindingCard(finding: AssistantFinding) {
 
 private data class ModelCheckUi(val modelId: String, val available: Boolean, val message: String)
 
+internal fun modelAvailabilityMessage(elapsedMs: Long): String = "Модель доступна · пинг $elapsedMs\u00A0мс"
+private data class ModelMetadataUi(val modelId: String, val message: String, val warning: Boolean)
+
 @Composable
 private fun OfflineAgentCard(
     models: List<AiModel>,
@@ -557,21 +674,24 @@ private fun OfflineAgentCard(
     downloadedIds: Set<String>,
     modelBytes: Long,
     downloading: Boolean,
-    checking: Boolean,
+    checkingId: String?,
     checkResult: ModelCheckUi?,
+    loadingDefaults: Boolean,
+    metadataNotice: ModelMetadataUi?,
     downloadedBytes: Long,
     totalBytes: Long,
     error: String?,
     onSelect: (String) -> Unit,
     onDownload: () -> Unit,
-    onCheck: () -> Unit,
+    onCheck: (String) -> Unit,
     onAddModel: () -> Unit,
+    onEditModel: (String) -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
     val selected = OfflineAgent.modelById(context, selectedId)
     val remote = selected.custom && selected.remoteModel.isNotBlank()
-    val busy = downloading || checking
+    val busy = downloading || checkingId != null
     AssistantCard {
         Text(
             text = "Офлайн-агент",
@@ -620,34 +740,64 @@ private fun OfflineAgentCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = model.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                        if (model.recommended && !model.custom) {
-                            Spacer(Modifier.width(6.dp))
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "рекомендуется",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                text = model.name,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                             )
+                            if (model.recommended && !model.custom) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "рекомендуется",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (downloaded) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "скачана",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            if (model.custom && model.remoteModel.isNotBlank()) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "через API",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         }
-                        if (downloaded) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "скачана",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-                        if (model.custom && model.remoteModel.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "через API",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
+                        if (model.custom) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { onEditModel(model.id) }, enabled = !busy) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Редактировать модель ${model.name}",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(onClick = { onCheck(model.id) }, enabled = !busy) {
+                                    if (checkingId == model.id) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .semantics { contentDescription = "Проверяем связь с моделью ${model.name}" },
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.NetworkCheck,
+                                            contentDescription = "Проверить связь с моделью ${model.name}",
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     if (model.custom) {
@@ -656,6 +806,36 @@ private fun OfflineAgentCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        checkResult?.takeIf { it.modelId == model.id }?.let { result ->
+                            val successColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+                                Color(0xFF66BB6A)
+                            } else {
+                                Color(0xFF2E7D32)
+                            }
+                            Text(
+                                text = result.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (result.available) successColor else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (isSelected && loadingDefaults) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Получаем параметры API с сервера…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (isSelected) metadataNotice?.let { notice ->
+                            Text(
+                                text = notice.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (notice.warning) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     } else {
                         Text(
                             text = "${model.params} параметров · ~${model.sizeMb} МБ · от ${model.ramGb} ГБ ОЗУ",
@@ -689,23 +869,6 @@ private fun OfflineAgentCard(
 
         OutlinedButton(onClick = onAddModel, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.model_add_manual))
-        }
-
-        if (selected.custom) {
-            OutlinedButton(onClick = onCheck, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                if (checking) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(if (checking) "Проверяем связь…" else "Проверить связь с моделью")
-            }
-            checkResult?.takeIf { it.modelId == selectedId }?.let { result ->
-                Text(
-                    text = result.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (result.available) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                )
-            }
         }
 
         Text(
@@ -773,6 +936,10 @@ private fun ModelChatCard(
     answer: String?,
     asking: Boolean,
     backgroundHint: Boolean,
+    answerLevel: AnswerLevel,
+    onAnswerLevelChange: (AnswerLevel) -> Unit,
+    remoteMaxTokens: Int?,
+    remoteContextTokens: Int?,
     onQuestionChange: (String) -> Unit,
     onAsk: () -> Unit,
     onExplainLastError: () -> Unit,
@@ -787,12 +954,45 @@ private fun ModelChatCard(
         )
         Text(
             text = if (remote) {
-                "Модель отвечает через API. Можно задать вопрос или отправить ошибки и логи."
+                "Личный помощник через API: задайте любой вопрос по любой теме или поручите разбор ошибок и логов X-BAR."
             } else if (available) {
-                "Локальная модель (GGUF) отвечает без сети. Первый ответ — 5–20 с, дальше быстрее."
+                "Личный помощник отвечает без сети на любые вопросы. Первый ответ — 5–20 с, дальше быстрее."
             } else {
                 "Сначала скачайте модель выше."
             },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "Формат ответа",
+            style = MaterialTheme.typography.labelMedium
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AnswerLevel.entries.forEach { level ->
+                FilterChip(
+                    selected = level == answerLevel,
+                    onClick = { onAnswerLevelChange(level) },
+                    enabled = !asking,
+                    label = {
+                        Text(if (level == AnswerLevel.SIMPLE) "Простой ответ" else "Экспертный ответ")
+                    }
+                )
+            }
+        }
+        Text(
+            text = if (answerLevel == AnswerLevel.SIMPLE) {
+                "Простыми словами: короче и без лишних терминов."
+            } else {
+                "Подробно и технически: причины, детали и конкретные проверки."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = modelLimitSummary(answerLevel, remoteMaxTokens, remoteContextTokens),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -803,7 +1003,7 @@ private fun ModelChatCard(
             modifier = Modifier.fillMaxWidth(),
             minLines = 2,
             maxLines = 5,
-            placeholder = { Text("Например: почему не работает YouTube через VPN?") }
+            placeholder = { Text("Задайте любой вопрос, например: «Почему небо голубое?»") }
         )
         Button(
             onClick = onAsk,
@@ -857,6 +1057,205 @@ private fun ModelChatCard(
             )
         }
     }
+}
+
+private fun formatTokenCount(value: Int): String {
+    val mod100 = value % 100
+    val mod10 = value % 10
+    val word = when {
+        mod100 in 11..14 -> "токенов"
+        mod10 == 1 -> "токен"
+        mod10 in 2..4 -> "токена"
+        else -> "токенов"
+    }
+    return "$value $word"
+}
+
+private fun modelLimitSummary(level: AnswerLevel, configuredMax: Int?, configuredContext: Int?): String {
+    val context = configuredContext ?: AssistantResponseProfile.DEFAULT_CONTEXT_TOKENS
+    val output = AssistantResponseProfile.generationLimit(level, false, configuredMax, configuredContext)
+    val contextOrigin = if (configuredContext != null) "из настроек модели" else "значение X-BAR по умолчанию"
+    val outputOrigin = if (configuredMax != null) "из настроек модели" else {
+        "профиль «${if (level == AnswerLevel.SIMPLE) "Простой" else "Экспертный"}»"
+    }
+    val longHint = if (configuredMax == null) {
+        "; для анализа всех ошибок или журнала профиль выделяет больше"
+    } else {
+        "; лимит модели действует и для анализа логов"
+    }
+    return "Контекст: ${formatTokenCount(context)} ($contextOrigin).\n" +
+        "Лимит ответа: до ${formatTokenCount(output)} ($outputOrigin$longHint)."
+}
+
+/** Одна форма для названия, подключения и лимитов ручной модели; ключ не показывается открытым текстом. */
+@Composable
+private fun EditCustomModelDialog(
+    model: AiModel,
+    onDismiss: () -> Unit,
+    onSave: (name: String, url: String, apiKey: String, remoteModel: String, contextTokens: Int?, maxTokens: Int?) -> String?
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember(model.id) { mutableStateOf(model.name) }
+    var url by remember(model.id) { mutableStateOf(model.url) }
+    var remoteModel by remember(model.id) { mutableStateOf(model.remoteModel) }
+    var apiKey by remember(model.id) { mutableStateOf(model.apiKey) }
+    var contextText by remember(model.id) { mutableStateOf(model.contextTokens?.toString().orEmpty()) }
+    var maxText by remember(model.id) { mutableStateOf(model.maxTokens?.toString().orEmpty()) }
+    var fetching by remember { mutableStateOf(false) }
+    var fetchedMessage by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scrollState = rememberScrollState()
+    val isApi = remoteModel.isNotBlank()
+
+    // Результат запроса и ошибка находятся внизу формы: показываем их, не заставляя искать прокруткой.
+    LaunchedEffect(fetchedMessage, error) {
+        if (fetchedMessage != null || error != null) {
+            withFrameNanos { }
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    fun fetchDefaults() {
+        if (fetching) return
+        if (remoteModel.isBlank()) {
+            error = "Укажите ID модели на сервере"
+            return
+        }
+        fetching = true
+        fetchedMessage = null
+        error = null
+        val draft = model.copy(
+            name = name.trim(), url = url.trim(), apiKey = apiKey.trim(), remoteModel = remoteModel.trim()
+        )
+        scope.launch {
+            try {
+                RemoteModelMetadata.fetch(draft).fold(
+                    onSuccess = { defaults ->
+                        defaults.contextTokens?.let { contextText = it.toString() }
+                        defaults.maxTokens?.let { maxText = it.toString() }
+                        val known = buildList {
+                            defaults.contextTokens?.let { add("контекст ${formatTokenCount(it)}") }
+                            defaults.maxTokens?.let { add("лимит ответа ${formatTokenCount(it)}") }
+                        }
+                        fetchedMessage = "Получено с сервера: ${known.joinToString(", ")}." +
+                            if (defaults.maxTokens == null) " Лимит ответа не опубликован — оставьте пустым для профиля X-BAR или задайте вручную." else ""
+                    },
+                    onFailure = { t -> error = "Не удалось получить значения: ${modelCheckError(t)}" }
+                )
+            } finally {
+                fetching = false
+            }
+        }
+    }
+
+    fun submit() {
+        val contextValue = if (!isApi || contextText.isBlank()) null else contextText.trim().toIntOrNull()
+        val maxValue = if (!isApi || maxText.isBlank()) null else maxText.trim().toIntOrNull()
+        if (isApi && ((contextText.isNotBlank() && contextValue == null) || (maxText.isNotBlank() && maxValue == null))) {
+            error = "Введите целое число или оставьте поле пустым"
+            return
+        }
+        val saveError = onSave(name, url, apiKey, remoteModel, contextValue, maxValue)
+        if (saveError != null) error = saveError
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!fetching) onDismiss() },
+        title = { Text(if (isApi) "Редактировать API-модель" else "Редактировать модель") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Меняются только параметры этой ручной модели. URL и ключ используются также для проверки связи и загрузки контекста.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; error = null },
+                    label = { Text(stringResource(R.string.model_name_hint)) },
+                    singleLine = true,
+                    enabled = !fetching,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it; error = null; fetchedMessage = null },
+                    label = { Text(stringResource(R.string.model_url_hint)) },
+                    singleLine = true,
+                    enabled = !fetching,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = remoteModel,
+                    onValueChange = { remoteModel = it; error = null; fetchedMessage = null },
+                    label = { Text(stringResource(R.string.model_remote_hint)) },
+                    singleLine = true,
+                    enabled = !fetching,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it; error = null; fetchedMessage = null },
+                    label = { Text(stringResource(R.string.model_api_hint)) },
+                    singleLine = true,
+                    enabled = !fetching,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isApi) {
+                    Text(
+                        "Для API-модели контекст загружается с сервера автоматически, если не задан. Пустой контекст — ${AssistantResponseProfile.DEFAULT_CONTEXT_TOKENS} токенов X-BAR; пустой лимит ответа — профиль ответа. Значения можно задать вручную, например 1048576 и 131072.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = contextText,
+                        onValueChange = { contextText = it; error = null; fetchedMessage = null },
+                        label = { Text("Контекст модели, токенов") },
+                        singleLine = true,
+                        enabled = !fetching,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = maxText,
+                        onValueChange = { maxText = it; error = null; fetchedMessage = null },
+                        label = { Text("Лимит ответа, токенов") },
+                        singleLine = true,
+                        enabled = !fetching,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = ::fetchDefaults,
+                        enabled = !fetching,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (fetching) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (fetching) "Запрашиваем сервер…" else "Получить с сервера")
+                    }
+                    fetchedMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    }
+                }
+                error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::submit, enabled = !fetching) { Text("Сохранить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !fetching) { Text("Отмена") }
+        }
+    )
 }
 
 /**
@@ -1013,6 +1412,7 @@ private fun AddCustomModelDialog(
                     onValueChange = { apiKey = it },
                     label = { Text(stringResource(R.string.model_api_hint)) },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
                 error?.let {
@@ -1047,5 +1447,5 @@ private const val ASK_DIAGNOSTICS_BUDGET = 1_200
 /** Бюджет диагностики «все ошибки»/«все логи»: промпт + ответ помещаются в контекст модели. */
 private const val ANALYSIS_DIAGNOSTICS_BUDGET = 6_000
 
-/** Лимит генерации для анализа логов: дефолтные 192 токена не обрезают ответ (FR-007). */
-private const val ANALYSIS_MAX_TOKENS = 768
+/** Базовый бюджет разбора последней ошибки (симв.), если позволяет контекст модели. */
+private const val LAST_ERROR_DIAGNOSTICS_BUDGET = 2_500
