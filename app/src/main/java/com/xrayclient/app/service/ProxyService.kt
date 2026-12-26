@@ -6,8 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.IpPrefix
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
@@ -104,6 +107,28 @@ class ProxyService : VpnService() {
     private var lastAwgRx = 0L
     private var lastAwgTx = 0L
 
+    // === specs/004-network-handover: автоматическое восстановление Wi-Fi <-> SIM (T006-T008, T012-T013, T017-T018, T020) ===
+    private val handoverCoordinator = NetworkHandoverCoordinator()
+    private val handoverHandler = Handler(Looper.getMainLooper())
+    private val handoverMonitor by lazy { NetworkHandoverMonitor(applicationContext) }
+
+    /** Монотонный id логической сессии handover; новый на каждый явный ACTION_START/ACTION_RECONNECT. */
+    private var handoverSessionSeq = 0L
+
+    @Volatile private var handoverSessionId: Long? = null
+    private var handoverTimerRunnable: Runnable? = null
+    private var handoverTimerId = -1L
+
+    /** Последний запрос пользователя — цель автоматического пересоздания соединения (T007). */
+    @Volatile private var lastUserRequest: UserRequest? = null
+
+    /** Идентификатор текущего автоматического запроса (для CancelActive, T012). */
+    @Volatile private var activeAutoRequestId: Long? = null
+
+    private data class UserRequest(val serverId: String, val providerId: String?, val group: String?)
+
+    private data class AutoAttempt(val sessionId: Long, val requestId: Long)
+
     @Volatile
     private var generation = 0
 
@@ -126,6 +151,7 @@ class ProxyService : VpnService() {
                 // Явный старт пользователя/системы снимает блокировку watchdog.
                 watchdogRestarts = 0
                 watchdogExhausted = false
+                beginHandoverSession()
                 val serverId = intent.getStringExtra(EXTRA_SERVER_ID)
                 if (serverId.isNullOrBlank()) {
                     AppLog.i(TAG, "[NOTIF] connect: serverId не передан, беру lastServerId")
@@ -151,6 +177,7 @@ class ProxyService : VpnService() {
                 AppLog.i(TAG, "[NOTIF] reconnect: получен ACTION_RECONNECT")
                 watchdogRestarts = 0
                 watchdogExhausted = false
+                beginHandoverSession()
                 restartLastSession("[NOTIF] reconnect")
                 START_STICKY
             }
@@ -171,7 +198,7 @@ class ProxyService : VpnService() {
     }
 
     /** Перезапуск последней сессии из DataStore: reconnect из уведомления и старт без serverId. */
-    private fun restartLastSession(logPrefix: String, preferredServerId: String? = null) {
+    private fun restartLastSession(logPrefix: String, preferredServerId: String? = null, watchdog: Boolean = false) {
         scope.launch {
             val saved = preferredServerId?.takeIf { it.isNotBlank() } ?: try {
                 DataStoreManager(applicationContext).loadLastServerId()
@@ -189,7 +216,7 @@ class ProxyService : VpnService() {
                 TAG,
                 "$logPrefix: старт сессии serverId=$saved, providerId=${groupKey?.first}, group=${groupKey?.second}"
             )
-            startSession(saved, groupKey?.first, groupKey?.second)
+            startSession(saved, groupKey?.first, groupKey?.second, watchdog = watchdog)
         }
     }
 
@@ -288,6 +315,7 @@ class ProxyService : VpnService() {
     override fun onDestroy() {
         AppLog.i(TAG, "[SERVICE] onDestroy: generation=$generation")
         generation++
+        teardownHandover("destroy")
         scope.cancel()
         // Синхронно доводим очистку: если уйти в фон, процесс могут убить раньше,
         // чем закроется TUN, и VPN-интерфейс останется поднятым.
@@ -305,9 +333,26 @@ class ProxyService : VpnService() {
         super.onDestroy()
     }
 
-    private fun startSession(serverId: String?, providerId: String? = null, group: String? = null) {
+    /**
+     * auto != null — попытка автоматического восстановления handover (T007/T017): цель берётся
+     * из последнего пользовательского запроса, выбор сервера не меняется, saveLastServerId не пишется,
+     * промежуточный FAILED не переводит сервис в ERROR и не останавливает его.
+     */
+    private fun startSession(
+        serverId: String?,
+        providerId: String? = null,
+        group: String? = null,
+        auto: AutoAttempt? = null,
+        watchdog: Boolean = false,
+    ) {
         val gen = ++generation
-        AppLog.i(TAG, "[CONNECT] startSession: serverId=$serverId, providerId=$providerId, group=$group, generation=$gen")
+        if (auto == null) {
+            activeAutoRequestId = null
+            if (!watchdog && !serverId.isNullOrBlank()) lastUserRequest = UserRequest(serverId, providerId, group)
+        } else {
+            activeAutoRequestId = auto.requestId
+        }
+        AppLog.i(TAG, "[CONNECT] startSession: serverId=$serverId, providerId=$providerId, group=$group, generation=$gen, autoReq=${auto?.requestId}")
 
         RuntimeStatus.serverId.value = serverId
         RuntimeStatus.state.value = ConnState.CONNECTING
@@ -409,7 +454,7 @@ class ProxyService : VpnService() {
 
                     val awgNode = (server ?: target)?.takeIf { it.protocol == Protocol.AmneziaWG }
                     if (awgNode != null) {
-                        connectAmnezia(gen, awgNode, provider, settings)
+                        connectAmnezia(gen, awgNode, provider, settings, auto)
                         return@withLock
                     }
 
@@ -426,6 +471,8 @@ class ProxyService : VpnService() {
                         .addDnsServer("1.1.1.1")
                         .setMtu(8500)
                     applyTunParams(builder, provider, settings)
+                    // T008: привязка туннеля к текущей физической сети handover; null — систему выбираем по умолчанию.
+                    handoverUpstreamNetwork()?.let { builder.setUnderlyingNetworks(arrayOf(it)) }
                     val fd = builder.establish()
                         ?: throw IllegalStateException("VPN не разрешён пользователем")
                     tun = fd
@@ -526,14 +573,17 @@ class ProxyService : VpnService() {
                     lastTickMs = SystemClock.elapsedRealtime()
                     AppLog.i(TAG, "[CONNECT] состояние CONNECTED (serverId=$resolvedId, generation=$gen)")
                     updateNotification(notificationText())
-                    scope.launch {
-                        try {
-                            DataStoreManager(this@ProxyService).saveLastServerId(resolvedId)
-                            AppLog.d(TAG, "[CONNECT] lastServerId сохранён: $resolvedId")
-                        } catch (t: Throwable) {
-                            AppLog.e(TAG, "[CONNECT] не удалось сохранить lastServerId=$resolvedId", t)
+                    if (auto == null) {
+                        scope.launch {
+                            try {
+                                DataStoreManager(this@ProxyService).saveLastServerId(resolvedId)
+                                AppLog.d(TAG, "[CONNECT] lastServerId сохранён: $resolvedId")
+                            } catch (t: Throwable) {
+                                AppLog.e(TAG, "[CONNECT] не удалось сохранить lastServerId=$resolvedId", t)
+                            }
                         }
                     }
+                    reportExternalTunnelEstablished(auto, gen)
                     statsJob = scope.launch { statsLoop(gen) }
                     val checkUrl = provider?.let { p ->
                         p.param(Managed.CHECK_URL)?.takeIf { p.isParamEnabled(Managed.CHECK_URL) }
@@ -556,18 +606,22 @@ class ProxyService : VpnService() {
                         }
                     }
                 } catch (e: CancellationException) {
+                    // Отмена — не сетевая ошибка (T017): координатор уже получил CancelActive/endSession.
                     AppLog.i(TAG, "[CONNECT] подключение отменено (generation=$gen)")
                     releaseTunnel()
                     throw e
                 } catch (e: Exception) {
                     AppLog.e(TAG, "[CONNECT] ошибка подключения (serverId=$serverId, generation=$gen)", e)
                     releaseTunnel()
-                    if (gen == generation) {
+                    if (gen != generation) {
+                        AppLog.d(TAG, "[CONNECT] ошибка устаревшей сессии проигнорирована")
+                    } else if (auto != null) {
+                        // Промежуточный FAILED авто-попытки: сервис остаётся в foreground/CONNECTING (T017).
+                        reportAutoAttemptFinished(auto, AttemptOutcome.FAILED, gen)
+                    } else {
                         RuntimeStatus.state.value = ConnState.ERROR
                         RuntimeStatus.error.value = e.message ?: e.javaClass.simpleName
                         stopSelf()
-                    } else {
-                        AppLog.d(TAG, "[CONNECT] ошибка устаревшей сессии проигнорирована")
                     }
                 }
             }
@@ -578,7 +632,13 @@ class ProxyService : VpnService() {
      * AmneziaWG: собственный VpnService-туннель из .conf узла, дальше трафик ведёт нативный движок.
      * xray-core и tun2socks в этой сессии не запускаются.
      */
-    private suspend fun connectAmnezia(gen: Int, node: Server, provider: Provider?, settings: XraySettings) {
+    private suspend fun connectAmnezia(
+        gen: Int,
+        node: Server,
+        provider: Provider?,
+        settings: XraySettings,
+        auto: AutoAttempt?,
+    ) {
         val cfg = AwgConfig.parse(node.awgConfig)
             ?: throw IllegalStateException("AmneziaWG: не удалось разобрать .conf узла")
         val endpointPrefixes = resolveAwgEndpointPrefixes(cfg.endpointHost)
@@ -621,6 +681,8 @@ class ProxyService : VpnService() {
             "[AWG] маршрутизация: perAppVpn=${settings.perAppVpnList.size}, perAppDirect=${settings.perAppDirectList.size}, lan=${settings.lan}, " +
                 "endpoint-префиксов=${endpointPrefixes.size}, собственное приложение в VPN=true"
         )
+        // T008: привязка туннеля к текущей физической сети handover; null — систему выбираем по умолчанию.
+        handoverUpstreamNetwork()?.let { builder.setUnderlyingNetworks(arrayOf(it)) }
         val pfd = builder.establish() ?: throw IllegalStateException("VPN не разрешён пользователем")
         // tun остаётся у VpnService; Binder передаёт в :awg дубликат fd для нативного движка
         tun = pfd
@@ -652,6 +714,7 @@ class ProxyService : VpnService() {
         lastIpTickMs = SystemClock.elapsedRealtime()
         AppLog.i(TAG, "[AWG] состояние CONNECTED, generation=$gen")
         updateNotification(notificationText())
+        reportExternalTunnelEstablished(auto, gen)
         // В AmneziaWG нет локального SOCKS: внешний адрес узнаём напрямую через TUN.
         scope.launch {
             repeat(4) { attempt ->
@@ -660,11 +723,13 @@ class ProxyService : VpnService() {
                 refreshExitIp(gen, 0, useSocks = false)
             }
         }
-        scope.launch {
-            try {
-                DataStoreManager(this@ProxyService).saveLastServerId(node.id)
-            } catch (t: Throwable) {
-                AppLog.e(TAG, "[AWG] не удалось сохранить lastServerId=${node.id}", t)
+        if (auto == null) {
+            scope.launch {
+                try {
+                    DataStoreManager(this@ProxyService).saveLastServerId(node.id)
+                } catch (t: Throwable) {
+                    AppLog.e(TAG, "[AWG] не удалось сохранить lastServerId=${node.id}", t)
+                }
             }
         }
         statsJob = scope.launch { awgStatsLoop(gen) }
@@ -1122,7 +1187,11 @@ class ProxyService : VpnService() {
             RuntimeStatus.upload.value = totalUp
             RuntimeStatus.download.value = totalDown
 
-            if (watchdogEnabled && RuntimeStatus.state.value == ConnState.CONNECTED) {
+            // T018: пока handover-координатор восстанавливает сессию, watchdog молчит;
+            // при отсутствии сети-замены он остаётся отдельным fallback-перезапуском.
+            if (watchdogEnabled && RuntimeStatus.state.value == ConnState.CONNECTED &&
+                !handoverCoordinator.isRecoveryInProgress
+            ) {
                 val total = totalUp + totalDown
                 val now = SystemClock.elapsedRealtime()
                 if (watchdogLastTotal < 0L || total != watchdogLastTotal) {
@@ -1148,7 +1217,7 @@ class ProxyService : VpnService() {
                                 TAG,
                                 "[WATCHDOG] трафика нет $idleSeconds с, переподключаюсь к $currentId"
                             )
-                            restartLastSession("[WATCHDOG]", currentId)
+                            restartLastSession("[WATCHDOG]", currentId, watchdog = true)
                         }
                     }
                 }
@@ -1188,6 +1257,8 @@ class ProxyService : VpnService() {
     private fun stopTunnel() {
         AppLog.i(TAG, "[SERVICE] stopTunnel: generation=$generation, state=${RuntimeStatus.state.value}")
         generation++
+        // T013: централизованное завершение наблюдения handover (ACTION_STOP/onRevoke).
+        teardownHandover("stop-tunnel")
         connectJob?.cancel()
         statsJob?.cancel()
         pingJob?.cancel()
@@ -1211,10 +1282,195 @@ class ProxyService : VpnService() {
         }
     }
 
+    // === specs/004-network-handover: мост ProxyService <-> координатор (T006/T007/T012/T013/T017/T020) ===
+
+    /** Текущая физическая сеть для привязки туннеля (T008); null — наблюдение недоступно или сеть потеряна. */
+    private fun handoverUpstreamNetwork(): Network? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) handoverMonitor.currentNetwork() else null
+
+    /** Не оставляем живой TUN привязанным к исчезнувшей сети: до пересоздания идём по системному default. */
+    private fun bindHandoverUnderlying(snapshot: NetworkSnapshot) {
+        if (tun == null && !tunnelStarted && !awgActive) return
+        val network = snapshot.selected?.let { handoverMonitor.networkFor(it.token) }
+        runCatching { setUnderlyingNetworks(network?.let { arrayOf(it) }) }
+            .onFailure { AppLog.w(TAG, "[HANDOVER] не удалось обновить underlying network", it) }
+    }
+
+    /** Явный старт пользователя: новое наблюдение + новая логическая сессия (только ACTION_START/ACTION_RECONNECT, T006). */
+    private fun beginHandoverSession() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            AppLog.i(TAG, "[HANDOVER] наблюдение недоступно ниже Android 12, сессия handover не создаётся")
+            return
+        }
+        val sid = ++handoverSessionSeq
+        handoverSessionId = sid
+        val started = handoverMonitor.start { snapshot ->
+            val current = handoverSessionId ?: return@start
+            bindHandoverUnderlying(snapshot)
+            applyHandoverCommands(handoverCoordinator.onSnapshot(current, SystemClock.elapsedRealtime(), snapshot))
+        }
+        AppLog.i(
+            TAG,
+            "[HANDOVER] session start sid=$sid, monitorStarted=$started, " +
+                "baselineToken=${handoverMonitor.currentSnapshot()?.selected?.token}"
+        )
+        applyHandoverCommands(
+            handoverCoordinator.beginUserSession(sid, SystemClock.elapsedRealtime(), handoverMonitor.currentSnapshot()?.selected)
+        )
+    }
+
+    /** Централизованное завершение наблюдения: STOP/onRevoke/итоговая остановка/onDestroy (T013). */
+    private fun teardownHandover(reason: String) {
+        val sid = handoverSessionId
+        handoverSessionId = null
+        activeAutoRequestId = null
+        cancelHandoverTimer()
+        // Снимаем и таймер, и ещё не выполненные команды старой сессии.
+        handoverHandler.removeCallbacksAndMessages(null)
+        handoverMonitor.stop()
+        if (sid != null) {
+            AppLog.i(TAG, "[HANDOVER] session end sid=$sid, reason=$reason")
+            applyHandoverCommands(handoverCoordinator.endSession(sid))
+        }
+    }
+
+    private fun cancelHandoverTimer() {
+        handoverTimerRunnable?.let { handoverHandler.removeCallbacks(it) }
+        handoverTimerRunnable = null
+        handoverTimerId = -1L
+    }
+
+    /** Команды координатора применяются на главном Handler (единый текущий Runnable таймера, T006). */
+    private fun applyHandoverCommands(commands: List<HandoverCommand>) {
+        if (commands.isEmpty()) return
+        val apply = Runnable { for (cmd in commands) applyHandoverCommand(cmd) }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else handoverHandler.post(apply)
+    }
+
+    private fun applyHandoverCommand(cmd: HandoverCommand) {
+        when (cmd) {
+            is HandoverCommand.Schedule -> {
+                if (handoverSessionId != cmd.sessionId) {
+                    AppLog.i(TAG, "[HANDOVER] schedule пропущен: устаревшая сессия sid=${cmd.sessionId}")
+                    return
+                }
+                cancelHandoverTimer()
+                handoverTimerId = cmd.timerId
+                val delayMs = (cmd.dueAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                val runnable = Runnable {
+                    handoverTimerRunnable = null
+                    if (handoverSessionId != cmd.sessionId || handoverTimerId != cmd.timerId) return@Runnable
+                    AppLog.i(TAG, "[HANDOVER] timer fired sid=${cmd.sessionId} timer=${cmd.timerId}")
+                    applyHandoverCommands(
+                        handoverCoordinator.onTimer(cmd.sessionId, cmd.timerId, SystemClock.elapsedRealtime())
+                    )
+                }
+                handoverTimerRunnable = runnable
+                AppLog.i(TAG, "[HANDOVER] debounce scheduled sid=${cmd.sessionId} timer=${cmd.timerId} dueInMs=$delayMs")
+                handoverHandler.postDelayed(runnable, delayMs)
+            }
+
+            is HandoverCommand.CancelTimer -> {
+                if (handoverSessionId != cmd.sessionId) return
+                AppLog.i(TAG, "[HANDOVER] timer cancelled sid=${cmd.sessionId}")
+                cancelHandoverTimer()
+            }
+
+            is HandoverCommand.StartAutomatic -> startAutomatic(cmd)
+
+            is HandoverCommand.CancelActive -> {
+                AppLog.i(TAG, "[HANDOVER] cancel-active sid=${cmd.sessionId} req=${cmd.requestId} reason=${cmd.reason}")
+                if (handoverSessionId == cmd.sessionId && activeAutoRequestId == cmd.requestId) {
+                    activeAutoRequestId = null
+                    // Старая попытка больше не имеет права опубликовать CONNECTED или запустить тикер.
+                    generation++
+                    connectJob?.cancel()
+                    statsJob?.cancel()
+                }
+            }
+
+            is HandoverCommand.FinalFailure -> {
+                if (handoverSessionId != cmd.sessionId) {
+                    AppLog.i(TAG, "[HANDOVER] final-failure пропущен: устаревшая сессия sid=${cmd.sessionId}")
+                    return
+                }
+                AppLog.w(TAG, "[HANDOVER] попытки исчерпаны sid=${cmd.sessionId}, итоговая ошибка")
+                teardownHandover("exhausted")
+                RuntimeStatus.state.value = ConnState.ERROR
+                RuntimeStatus.error.value = HANDOVER_EXHAUSTED_ERROR
+                updateNotification(notificationText())
+                stopSelf()
+            }
+        }
+    }
+
+    /** Запуск автоматической попытки: пересоздаёт последнее пользовательское подключение (T007/T012). */
+    private fun startAutomatic(cmd: HandoverCommand.StartAutomatic) {
+        if (handoverSessionId != cmd.sessionId) {
+            AppLog.i(TAG, "[HANDOVER] start пропущен: устаревшая сессия sid=${cmd.sessionId}")
+            return
+        }
+        val snapshot = handoverMonitor.currentSnapshot()?.selected
+        AppLog.i(
+            TAG,
+            "[HANDOVER] START sid=${cmd.sessionId} req=${cmd.requestId} attempt=${cmd.attempt} " +
+                "targetToken=${cmd.targetToken} transport=${snapshot?.transports} validated=${snapshot?.validated} generation=$generation"
+        )
+        val request = lastUserRequest
+        if (request == null) {
+            AppLog.w(TAG, "[HANDOVER] нет пользовательского запроса для пересоздания, attempt FAILED")
+            activeAutoRequestId = cmd.requestId
+            reportAutoAttemptFinished(AutoAttempt(cmd.sessionId, cmd.requestId), AttemptOutcome.FAILED, generation)
+            return
+        }
+        startSession(request.serverId, request.providerId, request.group, AutoAttempt(cmd.sessionId, cmd.requestId))
+    }
+
+    /**
+     * Донесёт итог авто-попытки координатору (T007/T017/T018): только текущее поколение, сессия и
+     * идентификатор запроса; при успехе сбрасывает счётчики watchdog и логирует фактический baseline.
+     */
+    private fun reportAutoAttemptFinished(auto: AutoAttempt?, outcome: AttemptOutcome, gen: Int) {
+        if (auto == null || gen != generation) return
+        if (handoverSessionId != auto.sessionId || activeAutoRequestId != auto.requestId) return
+        // Итог и снимок сети должны менять состояние в одном потоке: иначе уже отменённая
+        // попытка могла бы очистить activeAutoRequestId у нового запроса.
+        val complete = Runnable {
+            if (gen != generation || handoverSessionId != auto.sessionId || activeAutoRequestId != auto.requestId) return@Runnable
+            if (!handoverCoordinator.isAttemptActive(auto.sessionId, auto.requestId)) return@Runnable
+            activeAutoRequestId = null
+            val now = SystemClock.elapsedRealtime()
+            if (outcome == AttemptOutcome.SUCCEEDED) {
+                watchdogRestarts = 0
+                watchdogExhausted = false
+                AppLog.i(TAG, "[HANDOVER] CONNECTED sid=${auto.sessionId} req=${auto.requestId} baselineToken=${handoverCoordinator.baselineToken} elapsedRealtime=$now")
+            } else {
+                AppLog.i(TAG, "[HANDOVER] FAILED sid=${auto.sessionId} req=${auto.requestId} generation=$gen")
+            }
+            applyHandoverCommands(handoverCoordinator.onAttemptFinished(auto.sessionId, auto.requestId, outcome, now))
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) complete.run() else handoverHandler.post(complete)
+    }
+
+    /** Успех ручного подключения или watchdog сообщает координатору фактический baseline. */
+    private fun reportExternalTunnelEstablished(auto: AutoAttempt?, gen: Int) {
+        if (auto != null) {
+            reportAutoAttemptFinished(auto, AttemptOutcome.SUCCEEDED, gen)
+            return
+        }
+        if (gen != generation) return
+        val sid = handoverSessionId ?: return
+        val now = SystemClock.elapsedRealtime()
+        val selected = handoverMonitor.currentSnapshot()?.selected
+        AppLog.i(TAG, "[HANDOVER] ESTABLISHED sid=$sid gen=$gen baselineToken=${selected?.token} elapsedRealtime=$now")
+        applyHandoverCommands(handoverCoordinator.onTunnelEstablishedExternally(sid, now, selected))
+    }
+
     private fun ensureGeoAssets(): String = GeoAssets.ensure(this)
 
     private fun releaseTunnel() {
         AppLog.d(TAG, "[SERVICE] releaseTunnel: tunnelStarted=$tunnelStarted, tun=${tun?.fd}, awg=$awgActive")
+        runCatching { setUnderlyingNetworks(null) }
         if (awgActive) {
             try {
                 AppLog.i(TAG, "[AWG] отключение: тип=${activeConnectionLabel ?: "AmneziaWG"}, причина=releaseTunnel")
@@ -1462,6 +1718,9 @@ class ProxyService : VpnService() {
         /** Watchdog: сколько секунд без изменения трафика считать простоем. */
         private const val WATCHDOG_IDLE_SECONDS = 30L
         private const val MAX_WATCHDOG_RESTARTS = 3
+
+        /** Итоговое сообщение при исчерпании попыток авто-восстановления (T017; без текста исключений). */
+        private const val HANDOVER_EXHAUSTED_ERROR = "Автоматическое восстановление соединения исчерпало попытки"
 
         private const val DEFAULT_SOCKS_PORT = 10808
 
