@@ -11,12 +11,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import com.xrayclient.app.service.ProxyService
+import com.xrayclient.app.core.XrayBackend
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -54,6 +56,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.annotation.StringRes
 import androidx.compose.ui.unit.dp
@@ -277,8 +280,10 @@ private fun SettingsContent(
     var devCode by remember { mutableStateOf("") }
     var aboutClicks by remember { mutableIntStateOf(0) }
     var hwid by remember { mutableStateOf<String?>(null) }
+    var coreBackend by remember { mutableStateOf(XrayBackend.GO) }
     LaunchedEffect(Unit) {
         hwid = runCatching { DataStoreManager(context.applicationContext).getOrCreateHwid() }.getOrNull()
+        coreBackend = XrayBackend.fromStored(dataStoreManager.loadCoreBackend())
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
@@ -1273,6 +1278,57 @@ private fun SettingsContent(
                             )
                         }
                     }
+                }
+
+                // Выбор ядра Xray — в обычных настройках туннеля (перенесено из режима разработчика).
+                SettingsSectionTitle(stringResource(R.string.dev_core_section))
+                SettingsCard {
+                    XrayBackend.entries.forEachIndexed { index, backend ->
+                        if (index > 0) Divider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = backend == coreBackend,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        if (backend != coreBackend) {
+                                            coreBackend = backend
+                                            scope.launch {
+                                                dataStoreManager.saveCoreBackend(backend.storedValue)
+                                                AppLog.i(TAG, "Xray-ядро выбрано: ${backend.storedValue}")
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.dev_core_saved),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = backend == coreBackend, onClick = null)
+                            Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
+                                Text(
+                                    text = stringResource(if (backend == XrayBackend.GO) R.string.dev_core_go else R.string.dev_core_rust),
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Text(
+                                    text = stringResource(if (backend == XrayBackend.GO) R.string.dev_core_go_note else R.string.dev_core_rust_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.dev_core_restart_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    )
                 }
             }
 

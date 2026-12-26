@@ -179,7 +179,8 @@ class XrayEngine(private val socksPort: Int = SOCKS_PORT) : XrayCoreEngine {
         thread = null
         val stoppedAt = System.currentTimeMillis()
         if (core != null) {
-            if (runningThread != null) retiring.add(core, runningThread) else requestStop(core)
+            // startLoop может вернуться раньше, чем нативный стек освободит порт: останавливаем такой контроллер сразу.
+            if (runningThread != null && runningThread.isAlive) retiring.add(core, runningThread) else requestStop(core)
         }
         val stillAlive = retiring.stopAndJoin(::requestStop)
         if (stillAlive.isNotEmpty()) {

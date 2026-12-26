@@ -8,7 +8,6 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -20,7 +19,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,7 +26,6 @@ import androidx.core.content.FileProvider
 import androidx.navigation.NavHostController
 import com.xrayclient.app.R
 import com.xrayclient.app.core.RuntimeStatus
-import com.xrayclient.app.core.XrayBackend
 import com.xrayclient.app.data.DataStoreManager
 import com.xrayclient.app.model.Features
 import com.xrayclient.app.service.ProxyService
@@ -76,7 +73,6 @@ fun DevScreen(navController: NavHostController) {
     var forceUpdateButton by remember { mutableStateOf(false) }
     var menuEnabled by remember { mutableStateOf(true) }
     var showModelProcess by remember { mutableStateOf(false) }
-    var coreBackend by remember { mutableStateOf(XrayBackend.GO) }
     var speedRunning by remember { mutableStateOf(false) }
     var speedResult by remember { mutableStateOf<String?>(null) }
 
@@ -91,7 +87,6 @@ fun DevScreen(navController: NavHostController) {
         forceUpdateButton = dataStoreManager.loadDevForceUpdateButton()
         menuEnabled = dataStoreManager.loadDevMenuEnabled()
         showModelProcess = dataStoreManager.loadDevShowModelProcess()
-        coreBackend = XrayBackend.fromStored(dataStoreManager.loadCoreBackend())
     }
 
     fun runDnsCheck() {
@@ -333,33 +328,6 @@ fun DevScreen(navController: NavHostController) {
                                 ).show()
                             }
                         }
-                    )
-                }
-
-                DevSectionTitle(stringResource(R.string.dev_core_section))
-                DevCard {
-                    XrayBackend.entries.forEach { backend ->
-                        DevCoreRow(
-                            title = stringResource(if (backend == XrayBackend.GO) R.string.dev_core_go else R.string.dev_core_rust),
-                            description = stringResource(if (backend == XrayBackend.GO) R.string.dev_core_go_note else R.string.dev_core_rust_note),
-                            selected = backend == coreBackend,
-                            onClick = {
-                                if (backend != coreBackend) {
-                                    coreBackend = backend
-                                    scope.launch {
-                                        dataStoreManager.saveCoreBackend(backend.storedValue)
-                                        AppLog.i(TAG, "Xray-ядро выбрано: ${backend.storedValue}")
-                                        Toast.makeText(context, context.getString(R.string.dev_core_saved), Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.dev_core_restart_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                     )
                 }
 
@@ -627,23 +595,6 @@ private fun DevCard(content: @Composable ColumnScope.() -> Unit) {
         colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(content = content)
-    }
-}
-
-@Composable
-private fun DevCoreRow(title: String, description: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            Text(text = description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
     }
 }
 
