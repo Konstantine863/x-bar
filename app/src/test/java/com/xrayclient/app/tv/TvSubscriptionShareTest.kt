@@ -7,6 +7,7 @@ import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -280,6 +282,55 @@ class TvSubscriptionShareTest {
         TvSubscriptionShare.startServerAndReceiveSubscription(expired, { accepted.set(it) }, { error.set(it) })
         assertNull(accepted.get())
         assertNotNull(error.get())
+    }
+
+    @Test
+    fun overlappingStartsShareOneListenerAndDeliverOnce() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val payload = TvSubscriptionShare.QrPayload("127.0.0.1", port, token, System.currentTimeMillis())
+        val accepted = AtomicInteger()
+        val firstError = AtomicReference<String?>()
+        val secondError = AtomicReference<String?>()
+        val first = launch(Dispatchers.IO) {
+            TvSubscriptionShare.startServerAndReceiveSubscription(payload, { accepted.incrementAndGet() }, { firstError.set(it) })
+        }
+        val second = launch(Dispatchers.IO) {
+            TvSubscriptionShare.startServerAndReceiveSubscription(payload, { accepted.incrementAndGet() }, { secondError.set(it) })
+        }
+        delay(300)
+        val result = TvSubscriptionShare.sendSubscriptionToTv("127.0.0.1", port, httpsSubscription, token)
+        withTimeout(3000) {
+            first.join()
+            second.join()
+        }
+        assertEquals(TvSubscriptionShare.TransferResult.SUCCESS, result)
+        assertEquals("подписка должна быть принята ровно один раз", 1, accepted.get())
+        assertNull("первый запуск не должен получать ошибку", firstError.get())
+        assertNull("повторный запуск не должен пытаться занять тот же порт", secondError.get())
+    }
+
+    @Test
+    fun waitingStartTakesOverWhenActiveListenerIsCancelled() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val payload = TvSubscriptionShare.QrPayload("127.0.0.1", port, token, System.currentTimeMillis())
+        val accepted = AtomicInteger()
+        val firstError = AtomicReference<String?>()
+        val secondError = AtomicReference<String?>()
+        val first = launch(Dispatchers.IO) {
+            TvSubscriptionShare.startServerAndReceiveSubscription(payload, { accepted.incrementAndGet() }, { firstError.set(it) })
+        }
+        connect(port).close()
+        val second = launch(Dispatchers.IO) {
+            TvSubscriptionShare.startServerAndReceiveSubscription(payload, { accepted.incrementAndGet() }, { secondError.set(it) })
+        }
+        delay(100)
+        first.cancelAndJoin()
+        val result = TvSubscriptionShare.sendSubscriptionToTv("127.0.0.1", port, httpsSubscription, token)
+        withTimeout(3000) { second.join() }
+        assertEquals(TvSubscriptionShare.TransferResult.SUCCESS, result)
+        assertEquals(1, accepted.get())
+        assertNull(firstError.get())
+        assertNull(secondError.get())
     }
 
     @Test
