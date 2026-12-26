@@ -13,9 +13,11 @@ import androidx.compose.material3.TextButton
 import com.xrayclient.app.service.ProxyService
 import com.xrayclient.app.core.XrayBackend
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
@@ -175,6 +177,11 @@ fun SettingsScreen(
     onMenuTextColorChange: (Int?) -> Unit
 ) {
     var screen by remember { mutableStateOf<TunnelScreen?>(null) }
+    // Сохраняем раскрытые разделы и прокрутку, пока открыт вложенный экран настроек.
+    var expandedSections by remember { mutableStateOf(setOf<String>()) }
+    val scrollState = rememberScrollState()
+    // Системный Назад закрывает вложенный экран, а не выбрасывает список настроек из композиции.
+    BackHandler(enabled = screen != null) { screen = null }
     val current = screen
     if (current != null) {
         val back: () -> Unit = { screen = null }
@@ -205,7 +212,10 @@ fun SettingsScreen(
             onTextColorChange = onTextColorChange,
             menuTextColor = menuTextColor,
             onMenuTextColorChange = onMenuTextColorChange,
-            onOpenTunnel = { screen = it }
+            onOpenTunnel = { screen = it },
+            expandedSections = expandedSections,
+            onExpandedSectionsChange = { expandedSections = it },
+            scrollState = scrollState
         )
     }
 }
@@ -226,7 +236,10 @@ private fun SettingsContent(
     onTextColorChange: (Int?) -> Unit,
     menuTextColor: Int?,
     onMenuTextColorChange: (Int?) -> Unit,
-    onOpenTunnel: (TunnelScreen) -> Unit
+    onOpenTunnel: (TunnelScreen) -> Unit,
+    expandedSections: Set<String>,
+    onExpandedSectionsChange: (Set<String>) -> Unit,
+    scrollState: ScrollState
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -301,12 +314,11 @@ private fun SettingsContent(
         }
     }
     // Разделы настроек свёрнуты по умолчанию: раскрывается только тот, что нужен.
-    var expandedSections by remember { mutableStateOf(setOf<String>()) }
     fun toggleSection(key: String) {
-        expandedSections = if (key in expandedSections) expandedSections - key else expandedSections + key
-        if (key == "app" && key in expandedSections) {
-            expandedSections = expandedSections + "interface" + "notification"
-        }
+        val updated = if (key in expandedSections) expandedSections - key else expandedSections + key
+        onExpandedSectionsChange(
+            if (key == "app" && key in updated) updated + "interface" + "notification" else updated
+        )
     }
 
     @Composable
@@ -560,7 +572,7 @@ private fun SettingsContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

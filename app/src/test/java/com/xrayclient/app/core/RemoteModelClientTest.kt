@@ -99,7 +99,7 @@ class RemoteModelClientTest {
         }.toString()
         LoopbackServer("200 OK", response).use { server ->
             val result = RemoteModelClient.ask(
-                model("${server.baseUrl}/v1"), "Почему не работает VPN?", "Ошибка: TUN не создан", 768
+                model("${server.baseUrl}/v1"), "Почему не работает VPN?", "Ошибка: TUN не создан", 768, AnswerLevel.EXPERT
             )
             assertEquals(reply, result.getOrThrow())
             val request = server.requests.single()
@@ -114,9 +114,19 @@ class RemoteModelClientTest {
             assertEquals(2, messages.size)
             assertEquals("system", messages[0].jsonObject["role"]?.jsonPrimitive?.contentOrNull)
             assertEquals("user", messages[1].jsonObject["role"]?.jsonPrimitive?.contentOrNull)
+            assertEquals(AssistantResponseProfile.systemPrompt(AnswerLevel.EXPERT, local = false), messages[0].jsonObject["content"]?.jsonPrimitive?.contentOrNull)
             val prompt = messages[1].jsonObject["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
             assertTrue(prompt.contains("Почему не работает VPN?"))
             assertTrue(prompt.contains("Ошибка: TUN не создан"))
+        }
+    }
+
+    @Test
+    fun lengthFinishReasonMarksAnswerAsIncomplete() = runBlocking {
+        val response = "{\"choices\":[{\"message\":{\"content\":\"Ответ оборвался на полуслове\"},\"finish_reason\":\"length\"}]}"
+        LoopbackServer("200 OK", response).use { server ->
+            val result = RemoteModelClient.ask(model("${server.baseUrl}/v1"), "Вопрос", "Логи", 192)
+            assertEquals("Ответ оборвался на полуслове" + RemoteModelClient.TRUNCATION_NOTICE, result.getOrThrow())
         }
     }
 
