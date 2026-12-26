@@ -108,10 +108,13 @@ class RustXrayEngineDeviceTest {
                 assertEquals("Через Rust→VLESS→Go вернулся другой ответ", "ping-rust\n", String(echoed))
             }
             val deadLine = System.currentTimeMillis() + 3000
-            while (System.currentTimeMillis() < deadLine && engine.traffic().let { it.first + it.second } == 0L) {
+            var measured = 0L
+            while (System.currentTimeMillis() < deadLine && measured == 0L) {
+                val (up, down) = engine.traffic()
+                measured += up + down
                 Thread.sleep(100)
             }
-            assertTrue("Rust не учёл трафик туннеля: ${engine.traffic()}", engine.traffic().let { it.first + it.second } > 0L)
+            assertTrue("Rust не учёл трафик туннеля: $measured байт", measured > 0L)
         } finally {
             engine.stop()
             go.stop()
