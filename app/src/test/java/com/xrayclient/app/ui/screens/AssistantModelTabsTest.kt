@@ -7,13 +7,19 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Вкладки моделей: «Загруженные модели» и старая фильтрация modelsForTab. */
+/** Вкладки моделей: состав и приоритет категорий. */
 class AssistantModelTabsTest {
 
-    private fun model(id: String, recommended: Boolean = false, tier: ModelTier = ModelTier.LIGHT) =
+    private fun model(
+        id: String,
+        recommended: Boolean = false,
+        tier: ModelTier = ModelTier.LIGHT,
+        custom: Boolean = false
+    ) =
         AiModel(
             id = id, name = id, params = "0,5 млрд", sizeMb = 100, ramGb = 2,
-            note = "", url = "https://example.com/$id.gguf", recommended = recommended, tier = tier
+            note = "", url = "https://example.com/$id.gguf", recommended = recommended, tier = tier,
+            custom = custom
         )
 
     private val models = listOf(
@@ -58,5 +64,53 @@ class AssistantModelTabsTest {
         modelsForTab(models, ModelTab.DOWNLOADED, downloaded).forEach {
             assertTrue(it.id in downloaded)
         }
+    }
+
+    @Test
+    fun customTabShowsOnlyManualModelsAndOtherTabsExcludeThem() {
+        val own = listOf(
+            model("own1", recommended = true, tier = ModelTier.LIGHT, custom = true),
+            model("own2", recommended = false, tier = ModelTier.HEAVY, custom = true)
+        )
+        val all = models + own
+        val downloaded = setOf("a", "own2")
+
+        assertEquals(listOf("own1", "own2"), modelsForTab(all, ModelTab.CUSTOM, downloaded).map { it.id })
+        assertTrue(modelsForTab(models, ModelTab.CUSTOM, downloaded).isEmpty())
+        assertEquals(listOf("a", "own2"), modelsForTab(all, ModelTab.DOWNLOADED, downloaded).map { it.id })
+        assertEquals(listOf("a", "c"), modelsForTab(all, ModelTab.RECOMMENDED, downloaded).map { it.id })
+        assertEquals(listOf("a", "d"), modelsForTab(all, ModelTab.LIGHT, downloaded).map { it.id })
+        assertEquals(listOf("b", "c"), modelsForTab(all, ModelTab.HEAVY, downloaded).map { it.id })
+    }
+
+    @Test
+    fun visibleTabsHideEmptyCategoriesAndKeepPriority() {
+        val own = listOf(model("own", custom = true))
+        assertEquals(
+            listOf(ModelTab.RECOMMENDED, ModelTab.LIGHT, ModelTab.HEAVY),
+            visibleModelTabs(models, emptySet())
+        )
+        assertEquals(
+            listOf(ModelTab.DOWNLOADED, ModelTab.RECOMMENDED, ModelTab.LIGHT, ModelTab.HEAVY),
+            visibleModelTabs(models, setOf("b"))
+        )
+        assertEquals(
+            listOf(ModelTab.CUSTOM, ModelTab.RECOMMENDED, ModelTab.LIGHT, ModelTab.HEAVY),
+            visibleModelTabs(models + own, emptySet())
+        )
+        assertEquals(
+            listOf(ModelTab.CUSTOM, ModelTab.DOWNLOADED, ModelTab.RECOMMENDED, ModelTab.LIGHT, ModelTab.HEAVY),
+            visibleModelTabs(models + own, setOf("b", "own"))
+        )
+        // Удаление последней своей модели скрывает её категорию и возвращает прежний порядок.
+        assertEquals(
+            listOf(ModelTab.DOWNLOADED, ModelTab.RECOMMENDED, ModelTab.LIGHT, ModelTab.HEAVY),
+            visibleModelTabs(models, setOf("b"))
+        )
+        // Без реально присутствующих загруженных моделей пустой вкладки нет.
+        assertEquals(
+            listOf(ModelTab.RECOMMENDED, ModelTab.LIGHT, ModelTab.HEAVY),
+            visibleModelTabs(models, setOf("missing"))
+        )
     }
 }

@@ -101,6 +101,8 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var downloadedBytes by remember { mutableLongStateOf(0L) }
     var totalBytes by remember { mutableLongStateOf(0L) }
     var downloadError by remember { mutableStateOf<String?>(null) }
+    var checkingModelId by remember { mutableStateOf<String?>(null) }
+    var modelCheck by remember { mutableStateOf<ModelCheckUi?>(null) }
 
     var question by remember { mutableStateOf("") }
     // Состояние помощника живёт в AssistantTaskManager (scope приложения): ответ
@@ -119,10 +121,7 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var logPeriod by remember { mutableStateOf(LogPeriod.WEEK) }
     var showAddModelDialog by remember { mutableStateOf(false) }
     var modelTab by remember {
-        mutableStateOf(
-            if (OfflineAgent.downloadedIds(context).isNotEmpty()) ModelTab.DOWNLOADED
-            else ModelTab.RECOMMENDED
-        )
+        mutableStateOf(visibleModelTabs(models, downloadedIds).first())
     }
     // Панель сырых строк процесса модели — только при включённом переключателе в режиме
     // разработчика (FR-014); по умолчанию выключена, обычному пользователю не видна.
@@ -135,6 +134,19 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         modelDownloaded = OfflineAgent.isDownloaded(context, selectedModelId)
         val file = OfflineAgent.modelFile(context, selectedModelId)
         modelBytes = if (file.isFile) file.length() else 0L
+        modelCheck = null
+    }
+
+    fun selectFirstInTabIfSelectedHidden() {
+        if (downloading || checkingModelId != null) return
+        val visible = modelsForTab(models, modelTab, downloadedIds)
+        if (visible.none { it.id == selectedModelId }) {
+            visible.firstOrNull()?.let { model ->
+                selectedModelId = model.id
+                OfflineAgent.select(context, model.id)
+                refreshModelState()
+            }
+        }
     }
 
     fun runCheck() {
@@ -161,9 +173,12 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     fun startDownload() {
-        if (downloading) return
+        if (downloading || checkingModelId != null) return
+        val selected = models.firstOrNull { it.id == selectedModelId }
+        if (selected?.custom == true && selected.remoteModel.isNotBlank()) return
         downloading = true
         downloadError = null
+        modelCheck = null
         downloadedBytes = 0L
         totalBytes = 0L
         scope.launch {
@@ -185,6 +200,26 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             } finally {
                 downloading = false
                 refreshModelState()
+            }
+        }
+    }
+
+    fun checkModel() {
+        if (downloading || checkingModelId != null) return
+        val model = models.firstOrNull { it.id == selectedModelId }?.takeIf { it.custom } ?: return
+        checkingModelId = model.id
+        modelCheck = null
+        scope.launch {
+            try {
+                val result = OfflineAgent.checkAvailability(model)
+                if (selectedModelId == model.id) {
+                    modelCheck = result.fold(
+                        onSuccess = { ms -> ModelCheckUi(model.id, true, "Модель доступна · HTTP 200 · $ms мс") },
+                        onFailure = { e -> ModelCheckUi(model.id, false, "Модель недоступна: ${modelCheckError(e)}") }
+                    )
+                }
+            } finally {
+                if (checkingModelId == model.id) checkingModelId = null
             }
         }
     }
@@ -315,49 +350,47 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     tab = modelTab,
                     onTabChange = { tab ->
                         modelTab = tab
-                        if (!downloading) {
-                            val visible = modelsForTab(models, tab, downloadedIds)
-                            if (visible.none { it.id == selectedModelId }) {
-                                visible.firstOrNull()?.let { model ->
-                                    selectedModelId = model.id
-                                    OfflineAgent.select(context, model.id)
-                                    refreshModelState()
-                                }
-                            }
-                        }
+                        selectFirstInTabIfSelectedHidden()
                     },
                     selectedId = selectedModelId,
                     downloadedIds = downloadedIds,
                     modelBytes = modelBytes,
                     downloading = downloading,
+                    checking = checkingModelId != null,
+                    checkResult = modelCheck,
                     downloadedBytes = downloadedBytes,
                     totalBytes = totalBytes,
                     error = downloadError,
                     onSelect = { id ->
-                        if (!downloading) {
+                        if (!downloading && checkingModelId == null) {
                             selectedModelId = id
                             OfflineAgent.select(context, id)
                             refreshModelState()
                         }
                     },
                     onDownload = ::startDownload,
+                    onCheck = ::checkModel,
                     onAddModel = { showAddModelDialog = true },
                     onDelete = {
                         OfflineAgent.delete(context, selectedModelId)
                         refreshModelState()
+                        val tabs = visibleModelTabs(models, downloadedIds)
+                        if (modelTab !in tabs) modelTab = tabs.first()
+                        selectFirstInTabIfSelectedHidden()
                     }
                 )
 
                 if (showAddModelDialog) {
                     AddCustomModelDialog(
                         onDismiss = { showAddModelDialog = false },
-                        onSave = { name, url, apiKey ->
-                            OfflineAgent.addCustomModel(context, name, url, apiKey).fold(
+                        onSave = { name, url, apiKey, remoteModel ->
+                            OfflineAgent.addCustomModel(context, name, url, apiKey, remoteModel).fold(
                                 onSuccess = { model ->
                                     showAddModelDialog = false
                                     selectedModelId = model.id
                                     OfflineAgent.select(context, model.id)
                                     refreshModelState()
+                                    modelTab = ModelTab.CUSTOM
                                     null
                                 },
                                 onFailure = { e ->
@@ -368,8 +401,11 @@ fun AssistantScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     )
                 }
 
+                val remoteModel = models.firstOrNull { it.id == selectedModelId }
+                    ?.takeIf { it.custom }?.remoteModel.orEmpty()
                 ModelChatCard(
-                    available = modelDownloaded,
+                    available = modelDownloaded || remoteModel.isNotBlank(),
+                    remote = remoteModel.isNotBlank(),
                     question = question,
                     answer = answer,
                     asking = asking,
@@ -510,6 +546,8 @@ private fun FindingCard(finding: AssistantFinding) {
     }
 }
 
+private data class ModelCheckUi(val modelId: String, val available: Boolean, val message: String)
+
 @Composable
 private fun OfflineAgentCard(
     models: List<AiModel>,
@@ -519,16 +557,21 @@ private fun OfflineAgentCard(
     downloadedIds: Set<String>,
     modelBytes: Long,
     downloading: Boolean,
+    checking: Boolean,
+    checkResult: ModelCheckUi?,
     downloadedBytes: Long,
     totalBytes: Long,
     error: String?,
     onSelect: (String) -> Unit,
     onDownload: () -> Unit,
+    onCheck: () -> Unit,
     onAddModel: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
     val selected = OfflineAgent.modelById(context, selectedId)
+    val remote = selected.custom && selected.remoteModel.isNotBlank()
+    val busy = downloading || checking
     AssistantCard {
         Text(
             text = "Офлайн-агент",
@@ -536,7 +579,11 @@ private fun OfflineAgentCard(
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = "Модель работает на телефоне без сети. Выберите вариант под свой телефон.",
+            text = if (remote) {
+                "Своя модель отвечает через API — скачивать её на телефон не нужно."
+            } else {
+                "Модель работает на телефоне без сети. Выберите вариант под свой телефон."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -545,23 +592,17 @@ private fun OfflineAgentCard(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ModelTab.entries.forEach { option ->
+            visibleModelTabs(models, downloadedIds).forEach { option ->
                 FilterChip(
                     selected = option == tab,
                     onClick = { onTabChange(option) },
+                    enabled = !busy,
                     label = { Text(stringResource(modelTabLabel(option))) }
                 )
             }
         }
 
         val visibleModels = modelsForTab(models, tab, downloadedIds)
-        if (visibleModels.isEmpty() && tab == ModelTab.DOWNLOADED) {
-            Text(
-                text = stringResource(R.string.model_tab_downloaded_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
         visibleModels.forEach { model ->
             val downloaded = model.id in downloadedIds
             val isSelected = model.id == selectedId
@@ -569,13 +610,13 @@ private fun OfflineAgentCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = !downloading) { onSelect(model.id) }
+                    .clickable(enabled = !busy) { onSelect(model.id) }
                     .padding(vertical = 6.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 RadioButton(
                     selected = isSelected,
-                    onClick = { if (!downloading) onSelect(model.id) }
+                    onClick = { if (!busy) onSelect(model.id) }
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -584,7 +625,7 @@ private fun OfflineAgentCard(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                         )
-                        if (model.recommended) {
+                        if (model.recommended && !model.custom) {
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "рекомендуется",
@@ -596,6 +637,14 @@ private fun OfflineAgentCard(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "скачана",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        if (model.custom && model.remoteModel.isNotBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "через API",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )
@@ -638,15 +687,33 @@ private fun OfflineAgentCard(
             }
         }
 
-        OutlinedButton(onClick = onAddModel, enabled = !downloading, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = onAddModel, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.model_add_manual))
+        }
+
+        if (selected.custom) {
+            OutlinedButton(onClick = onCheck, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                if (checking) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(if (checking) "Проверяем связь…" else "Проверить связь с моделью")
+            }
+            checkResult?.takeIf { it.modelId == selectedId }?.let { result ->
+                Text(
+                    text = result.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (result.available) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                )
+            }
         }
 
         Text(
             text = modelStatusText(
                 downloaded = selectedId in downloadedIds,
                 modelBytes = modelBytes,
-                downloading = downloading
+                downloading = downloading,
+                remoteModel = if (remote) selected.remoteModel else ""
             ),
             style = MaterialTheme.typography.titleSmall
         )
@@ -669,11 +736,13 @@ private fun OfflineAgentCard(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onDownload, enabled = !downloading) {
-                val exists = selectedId in downloadedIds
-                Text(if (exists) "Скачать заново" else "Скачать ${selected.name}")
+            if (!remote) {
+                Button(onClick = onDownload, enabled = !busy) {
+                    val exists = selectedId in downloadedIds
+                    Text(if (exists) "Скачать заново" else "Скачать ${selected.name}")
+                }
             }
-            if ((selectedId in downloadedIds || modelBytes > 0L || selected.custom) && !downloading) {
+            if ((selectedId in downloadedIds || modelBytes > 0L || selected.custom) && !busy) {
                 OutlinedButton(onClick = onDelete) {
                     Icon(
                         Icons.Default.Delete,
@@ -699,6 +768,7 @@ private fun OfflineAgentCard(
 @Composable
 private fun ModelChatCard(
     available: Boolean,
+    remote: Boolean,
     question: String,
     answer: String?,
     asking: Boolean,
@@ -716,7 +786,9 @@ private fun ModelChatCard(
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = if (available) {
+            text = if (remote) {
+                "Модель отвечает через API. Можно задать вопрос или отправить ошибки и логи."
+            } else if (available) {
                 "Локальная модель (GGUF) отвечает без сети. Первый ответ — 5–20 с, дальше быстрее."
             } else {
                 "Сначала скачайте модель выше."
@@ -838,11 +910,19 @@ private fun AssistantCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
-private fun modelStatusText(downloaded: Boolean, modelBytes: Long, downloading: Boolean): String = when {
+private fun modelStatusText(downloaded: Boolean, modelBytes: Long, downloading: Boolean, remoteModel: String = ""): String = when {
+    remoteModel.isNotBlank() -> "Модель работает через API · $remoteModel"
     downloading -> "Скачивание модели…"
     downloaded -> "Модель скачана · ${formatMb(modelBytes)}"
     modelBytes > 0L -> "Файл неполный (${formatMb(modelBytes)}) — скачайте заново"
     else -> "Модель не скачана"
+}
+
+private fun modelCheckError(error: Throwable): String = when (error) {
+    is java.net.SocketTimeoutException -> "истекло время ожидания"
+    is java.net.UnknownHostException -> "сервер не найден"
+    is java.net.ConnectException -> "не удалось подключиться к серверу"
+    else -> error.message ?: error.javaClass.simpleName
 }
 
 private fun downloadProgressText(downloaded: Long, total: Long): String {
@@ -854,13 +934,26 @@ private fun downloadProgressText(downloaded: Long, total: Long): String {
 private fun formatMb(bytes: Long): String =
     String.format(Locale.getDefault(), "%.1f МБ", bytes.toDouble() / (1024.0 * 1024.0))
 
-internal enum class ModelTab { RECOMMENDED, LIGHT, HEAVY, DOWNLOADED }
+/** Категории в порядке приоритета; CUSTOM и DOWNLOADED показываются только при наличии моделей. */
+internal enum class ModelTab { CUSTOM, DOWNLOADED, RECOMMENDED, LIGHT, HEAVY }
 
 private fun AiModel.inTab(tab: ModelTab): Boolean = when (tab) {
-    ModelTab.RECOMMENDED -> recommended
-    ModelTab.LIGHT -> tier == ModelTier.LIGHT
-    ModelTab.HEAVY -> tier == ModelTier.HEAVY
+    ModelTab.CUSTOM -> custom
+    ModelTab.RECOMMENDED -> !custom && recommended
+    ModelTab.LIGHT -> !custom && tier == ModelTier.LIGHT
+    ModelTab.HEAVY -> !custom && tier == ModelTier.HEAVY
     ModelTab.DOWNLOADED -> false
+}
+
+internal fun visibleModelTabs(
+    models: List<AiModel>,
+    downloadedIds: Set<String>
+): List<ModelTab> = ModelTab.entries.filter { tab ->
+    when (tab) {
+        ModelTab.CUSTOM -> models.any { it.custom }
+        ModelTab.DOWNLOADED -> models.any { it.id in downloadedIds }
+        else -> true
+    }
 }
 
 internal fun modelsForTab(
@@ -872,6 +965,7 @@ internal fun modelsForTab(
     else models.filter { it.inTab(tab) }
 
 private fun modelTabLabel(tab: ModelTab): Int = when (tab) {
+    ModelTab.CUSTOM -> R.string.model_tab_custom
     ModelTab.RECOMMENDED -> R.string.model_tab_recommended
     ModelTab.LIGHT -> R.string.model_tab_light
     ModelTab.HEAVY -> R.string.model_tab_heavy
@@ -881,10 +975,11 @@ private fun modelTabLabel(tab: ModelTab): Int = when (tab) {
 @Composable
 private fun AddCustomModelDialog(
     onDismiss: () -> Unit,
-    onSave: (name: String, url: String, apiKey: String) -> String?
+    onSave: (name: String, url: String, apiKey: String, remoteModel: String) -> String?
 ) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    var remoteModel by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -907,6 +1002,13 @@ private fun AddCustomModelDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
+                    value = remoteModel,
+                    onValueChange = { remoteModel = it; error = null },
+                    label = { Text(stringResource(R.string.model_remote_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
                     label = { Text(stringResource(R.string.model_api_hint)) },
@@ -924,7 +1026,7 @@ private fun AddCustomModelDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val err = onSave(name, url, apiKey)
+                val err = onSave(name, url, apiKey, remoteModel)
                 if (err != null) error = err
             }) {
                 Text(stringResource(R.string.model_add_save))

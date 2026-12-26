@@ -17,11 +17,31 @@ import java.net.Socket
 private const val TAG = "RustXrayEngine"
 private const val SOCKS_TIMEOUT_MS = 5000L
 
+/** Преобразует растущие счётчики ядра в приращения между опросами. */
+internal class TrafficDeltaCounter {
+    private var previousUp = 0L
+    private var previousDown = 0L
+
+    fun consume(up: Long, down: Long): Pair<Long, Long> {
+        val deltaUp = (up - previousUp).coerceAtLeast(0L)
+        val deltaDown = (down - previousDown).coerceAtLeast(0L)
+        previousUp = up
+        previousDown = down
+        return deltaUp to deltaDown
+    }
+
+    fun reset() {
+        previousUp = 0L
+        previousDown = 0L
+    }
+}
+
 /** xray-rust-mobile 0.12.0: то же назначение, что у XrayEngine — SOCKS на localhost для tun2socks. */
 class RustXrayEngine(private val socksPort: Int) : XrayCoreEngine {
     @Volatile private var core: XrayCore? = null
     @Volatile private var error: String? = null
     @Volatile private var trafficQueryCount = 0
+    private val trafficDelta = TrafficDeltaCounter()
 
     @Synchronized
     override fun start(config: String, geoDir: String?): Boolean {
@@ -54,6 +74,7 @@ class RustXrayEngine(private val socksPort: Int) : XrayCoreEngine {
 
     @Synchronized
     override fun stop() {
+        trafficDelta.reset()
         val current = core ?: return
         core = null
         runCatching { current.stop() }.onFailure { AppLog.w(TAG, "[RUST] stop: ${it.message}") }
@@ -67,14 +88,17 @@ class RustXrayEngine(private val socksPort: Int) : XrayCoreEngine {
         val current = core ?: return 0L to 0L
         return try {
             val snapshot = current.outboundAccountingSnapshot()
-            var up = 0L
-            var down = 0L
+            var totalUp = 0L
+            var totalDown = 0L
             for (item in snapshot.outbounds) {
-                up += item.uplinkBytes + (item.activeUplinkBytes ?: 0L)
-                down += item.downlinkBytes + (item.activeDownlinkBytes ?: 0L)
+                totalUp += item.uplinkBytes + (item.activeUplinkBytes ?: 0L)
+                totalDown += item.downlinkBytes + (item.activeDownlinkBytes ?: 0L)
             }
-            if (++trafficQueryCount % 10 == 1) AppLog.d(TAG, "[RUST] трафик: up=$up, down=$down, outbound=${snapshot.outbounds.size}")
-            up to down
+            val delta = trafficDelta.consume(totalUp, totalDown)
+            if (++trafficQueryCount % 10 == 1) {
+                AppLog.d(TAG, "[RUST] трафик: up=$totalUp, down=$totalDown, outbound=${snapshot.outbounds.size}, дельта=${delta.first}/${delta.second}")
+            }
+            delta
         } catch (t: Throwable) {
             AppLog.e(TAG, "[RUST] статистика недоступна: ${t.message}", t)
             0L to 0L

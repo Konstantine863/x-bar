@@ -5,6 +5,8 @@ import com.xrayclient.app.core.AwgConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -50,6 +52,9 @@ object TvSubscriptionShare {
 
     private val json = Json { ignoreUnknownKeys = false }
     private val secureRandom = SecureRandom()
+    /** Один TCP-приёмник на QR: повторный запуск не должен занять уже используемый порт. */
+    private val receiverMutex = Mutex()
+    private var deliveredPayload: QrPayload? = null
 
     /**
      * Данные для QR-кода: IP-адрес TV, порт, токен.
@@ -214,6 +219,18 @@ object TvSubscriptionShare {
         payload: QrPayload,
         onSubscriptionReceived: (String) -> Unit,
         onError: (String) -> Unit
+    ) {
+        // Повторный вызов для уже обслуженного QR просто ждёт завершения владельца.
+        receiverMutex.withLock {
+            if (deliveredPayload == payload) return@withLock
+            receiveSubscription(payload, onSubscriptionReceived, onError)
+        }
+    }
+
+    private suspend fun receiveSubscription(
+        payload: QrPayload,
+        onSubscriptionReceived: (String) -> Unit,
+        onError: (String) -> Unit
     ) = withContext(Dispatchers.IO) {
         var serverSocket: ServerSocket? = null
         try {
@@ -249,6 +266,7 @@ object TvSubscriptionShare {
                     if (!runCatching { writer.write(RESPONSE_OK); writer.flush() }.isSuccess) return@use
                     android.util.Log.d(TAG, "Подписка принята по QR")
                     onSubscriptionReceived(received.subscriptionUrl)
+                    deliveredPayload = payload
                     return@withContext
                 }
             }

@@ -15,6 +15,7 @@ enum class XrayBackend(val storedValue: String) {
 interface XrayCoreEngine {
     fun start(config: String, geoDir: String? = null): Boolean
     fun stop()
+    /** Байты (upload, download), накопленные с предыдущего вызова. */
     fun traffic(): Pair<Long, Long>
     fun lastError(): String?
     fun isRunning(): Boolean

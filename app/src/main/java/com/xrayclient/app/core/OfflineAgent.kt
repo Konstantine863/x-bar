@@ -47,7 +47,9 @@ data class AiModel(
     /** API-ключ для скачивания модели (заголовок Authorization). */
     val apiKey: String = "",
     /** Модель добавлена пользователем вручную по URL. */
-    val custom: Boolean = false
+    val custom: Boolean = false,
+    /** Имя модели на OpenAI-совместимом сервере; задано только у ручной API-модели. */
+    val remoteModel: String = ""
 )
 
 object OfflineAgent {
@@ -203,12 +205,15 @@ object OfflineAgent {
             val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val apiKey = obj["apiKey"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val remoteModel = obj["remoteModel"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
             if (!id.matches(Regex("[A-Za-z0-9._-]+"))) return@mapNotNull null
             if (name.isEmpty() || !isHttpUrl(url)) return@mapNotNull null
+            if (remoteModel.any { it.isISOControl() } || remoteModel.length > 200) return@mapNotNull null
             AiModel(
                 id = id, name = name, params = "", sizeMb = 0, ramGb = 0,
-                note = "Добавлена вручную", url = url, recommended = true,
-                chip = "—", freeMb = 0, risk = "", apiKey = apiKey, custom = true
+                note = "Добавлена вручную", url = url, recommended = false,
+                chip = "—", freeMb = 0, risk = "", apiKey = apiKey, custom = true,
+                remoteModel = remoteModel
             )
         }
     }
@@ -219,7 +224,8 @@ object OfflineAgent {
                 "id" to JsonPrimitive(m.id),
                 "name" to JsonPrimitive(m.name),
                 "url" to JsonPrimitive(m.url),
-                "apiKey" to JsonPrimitive(m.apiKey)
+                "apiKey" to JsonPrimitive(m.apiKey),
+                "remoteModel" to JsonPrimitive(m.remoteModel)
             ))
         })
         customFile(context).writeText(array.toString())
@@ -228,20 +234,24 @@ object OfflineAgent {
     private fun isHttpUrl(value: String): Boolean =
         value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true)
 
-    /** Добавляет модель, которую пользователь указал по URL (необязательно с API-ключом). */
-    fun addCustomModel(context: Context, name: String, url: String, apiKey: String): Result<AiModel> {
+    /** Добавляет модель по URL (GGUF для телефона или API с именем модели на сервере). */
+    fun addCustomModel(context: Context, name: String, url: String, apiKey: String, remoteModel: String = ""): Result<AiModel> {
         val cleanName = name.trim()
         val cleanUrl = url.trim()
+        val cleanRemote = remoteModel.trim()
         if (cleanName.isEmpty() || !isHttpUrl(cleanUrl)) {
             return Result.failure(IllegalArgumentException("Укажите название и URL модели (http:// или https://)"))
+        }
+        if (cleanRemote.any { it.isISOControl() } || cleanRemote.length > 200) {
+            return Result.failure(IllegalArgumentException("Имя модели на сервере слишком длинное или содержит недопустимые символы"))
         }
         val model = AiModel(
             id = "custom-" + UUID.randomUUID().toString().take(8),
             name = cleanName.take(80),
             params = "", sizeMb = 0, ramGb = 0,
-            note = "Добавлена вручную", url = cleanUrl, recommended = true,
+            note = "Добавлена вручную", url = cleanUrl, recommended = false,
             chip = "—", freeMb = 0, risk = "",
-            apiKey = apiKey.trim(), custom = true
+            apiKey = apiKey.trim(), custom = true, remoteModel = cleanRemote
         )
         return runCatching {
             saveCustom(context, loadCustom(context) + model)
@@ -307,15 +317,7 @@ object OfflineAgent {
         var connection: HttpURLConnection? = null
         var cancelHandle: DisposableHandle? = null
         try {
-            val conn = (URL(model.url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
-                setRequestProperty("User-Agent", "XrayClient/1.0 (Android)")
-                if (model.apiKey.isNotBlank()) {
-                    setRequestProperty("Authorization", "Bearer ${model.apiKey}")
-                }
-            }
+            val conn = openModelConnection(model)
             connection = conn
             cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
                 // Отмена отрывает блокирующий read() сразу, а не через 30 с.
@@ -365,6 +367,46 @@ object OfflineAgent {
             Result.failure(t)
         } finally {
             cancelHandle?.dispose()
+            connection?.disconnect()
+        }
+    }
+
+    private fun openModelConnection(model: AiModel): HttpURLConnection =
+        openHttpConnection(model.url, model.apiKey)
+
+    internal fun openHttpConnection(url: String, apiKey: String, readTimeoutMs: Int = TIMEOUT_MS): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = TIMEOUT_MS
+            readTimeout = readTimeoutMs
+            setRequestProperty("User-Agent", "XrayClient/1.0 (Android)")
+            if (apiKey.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+        }
+
+    /** Проверяет URL модели теми же GET и заголовками, что и загрузчик, не читая тело файла. */
+    suspend fun checkAvailability(model: AiModel): Result<Long> = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            val startedAt = System.nanoTime()
+            val conn = if (model.remoteModel.isNotBlank()) {
+                openHttpConnection(RemoteModelClient.modelsEndpoint(model.url), model.apiKey)
+            } else {
+                openModelConnection(model)
+            }
+            connection = conn
+            val code = conn.responseCode
+            if (code != HttpURLConnection.HTTP_OK) throw IOException("HTTP $code")
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+            AppLog.i(TAG, "проверка модели ${model.id}: HTTP 200, $elapsedMs мс")
+            Result.success(elapsedMs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AppLog.e(TAG, "модель ${model.id} недоступна: ${t.javaClass.simpleName}: ${t.message}", t)
+            Result.failure(t)
+        } finally {
             connection?.disconnect()
         }
     }
