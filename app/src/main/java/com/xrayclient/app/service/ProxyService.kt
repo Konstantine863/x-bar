@@ -75,17 +75,12 @@ class ProxyService : VpnService() {
     private var connectJob: Job? = null
     private var statsJob: Job? = null
     private var pingJob: Job? = null
+    private var ipRefreshJob: Job? = null
     private var lastNotificationText: String? = null
     private var notifLines: DataStoreManager.NotificationLines? = null
     @Volatile private var exitIp: String? = null
-    @Volatile private var exitIpAtMs: Long = 0L
-    @Volatile private var exitIpRefreshing: Boolean = false
     /** Человекочитаемое имя текущего подключения для строки уведомления. */
     @Volatile private var activeConnectionLabel: String? = null
-    /** SOCKS-порт текущей сессии — нужен для периодического обновления выходного IP. */
-    @Volatile private var currentSocksPort: Int = DEFAULT_SOCKS_PORT
-    /** Когда последний раз планировали обновление IP (монотонные мс). */
-    private var lastIpTickMs: Long = 0L
     private var connectedAtMs: Long = 0L
     private var speedUpBps: Double = 0.0
     private var speedDownBps: Double = 0.0
@@ -571,6 +566,8 @@ class ProxyService : VpnService() {
                     speedUpBps = 0.0
                     speedDownBps = 0.0
                     lastTickMs = SystemClock.elapsedRealtime()
+                    // Новое подключение: прежний адрес мог быть с другого узла, получаем актуальный.
+                    exitIp = null
                     AppLog.i(TAG, "[CONNECT] состояние CONNECTED (serverId=$resolvedId, generation=$gen)")
                     updateNotification(notificationText())
                     if (auto == null) {
@@ -591,20 +588,8 @@ class ProxyService : VpnService() {
                     if (checkUrl != null && gen == generation) {
                         scope.launch { checkUrlViaProxy(checkUrl, gen, settings.socksPort, settings.routingUa) }
                     }
-                    currentSocksPort = settings.socksPort
-                    lastIpTickMs = SystemClock.elapsedRealtime()
-                    // новое подключение — прежний адрес мог быть с другого узла, показываем актуальный
-                    exitIp = null
-                    exitIpAtMs = 0L
-                    exitIpRefreshing = false
-                    scope.launch {
-                        // ядро уже готово к CONNECTED — пробуем получить IP сразу, дальше повторяем раз в 5 секунд
-                        repeat(3) { attempt ->
-                            if (gen != generation || exitIp != null) return@launch
-                            if (attempt > 0) delay(EXIT_IP_RETRY_DELAY_MS)
-                            refreshExitIp(gen, settings.socksPort)
-                        }
-                    }
+                    // Ядро уже готово к CONNECTED: получаем IP сразу и обновляем на протяжении всей сессии.
+                    startExitIpRefresh(gen, settings.socksPort, useSocks = true)
                 } catch (e: CancellationException) {
                     // Отмена — не сетевая ошибка (T017): координатор уже получил CancelActive/endSession.
                     AppLog.i(TAG, "[CONNECT] подключение отменено (generation=$gen)")
@@ -709,20 +694,11 @@ class ProxyService : VpnService() {
         speedDownBps = 0.0
         lastTickMs = SystemClock.elapsedRealtime()
         exitIp = null
-        exitIpAtMs = 0L
-        exitIpRefreshing = false
-        lastIpTickMs = SystemClock.elapsedRealtime()
         AppLog.i(TAG, "[AWG] состояние CONNECTED, generation=$gen")
         updateNotification(notificationText())
         reportExternalTunnelEstablished(auto, gen)
         // В AmneziaWG нет локального SOCKS: внешний адрес узнаём напрямую через TUN.
-        scope.launch {
-            repeat(4) { attempt ->
-                if (gen != generation || exitIp != null) return@launch
-                if (attempt > 0) delay(EXIT_IP_RETRY_DELAY_MS)
-                refreshExitIp(gen, 0, useSocks = false)
-            }
-        }
+        startExitIpRefresh(gen, 0, useSocks = false)
         if (auto == null) {
             scope.launch {
                 try {
@@ -778,13 +754,6 @@ class ProxyService : VpnService() {
                 }
             }
             updateNotification(notificationText())
-            val ipTickNow = SystemClock.elapsedRealtime()
-            if (ipTickNow - lastIpTickMs >= IP_REFRESH_MS) {
-                lastIpTickMs = ipTickNow
-                if (gen == generation) {
-                    scope.launch { refreshExitIp(gen, 0, useSocks = false) }
-                }
-            }
             if (tick % 5 == 0) sampleUsageStats(gen)
             tick++
             delay(1_000)
@@ -1241,14 +1210,6 @@ class ProxyService : VpnService() {
             if (!pingWindow) {
                 updateNotification(notificationText())
             }
-            // внешний IP перепроверяем раз в 5 минут, пока туннель активен
-            val ipTickNow = SystemClock.elapsedRealtime()
-            if (ipTickNow - lastIpTickMs >= IP_REFRESH_MS) {
-                lastIpTickMs = ipTickNow
-                if (gen == generation) {
-                    scope.launch { refreshExitIp(gen, currentSocksPort) }
-                }
-            }
             // опрос ядра раз в секунду (по просьбе: строка уведомления обновляется каждую секунду)
             delay(1_000)
         }
@@ -1386,6 +1347,8 @@ class ProxyService : VpnService() {
                     generation++
                     connectJob?.cancel()
                     statsJob?.cancel()
+                    ipRefreshJob?.cancel()
+                    ipRefreshJob = null
                 }
             }
 
@@ -1469,6 +1432,8 @@ class ProxyService : VpnService() {
     private fun ensureGeoAssets(): String = GeoAssets.ensure(this)
 
     private fun releaseTunnel() {
+        ipRefreshJob?.cancel()
+        ipRefreshJob = null
         AppLog.d(TAG, "[SERVICE] releaseTunnel: tunnelStarted=$tunnelStarted, tun=${tun?.fd}, awg=$awgActive")
         runCatching { setUnderlyingNetworks(null) }
         if (awgActive) {
@@ -1603,12 +1568,22 @@ class ProxyService : VpnService() {
         return parts.joinToString("\n")
     }
 
-    /** Внешний IP берём через туннель: сразу после подключения (параллельно все проверки) и дальше раз в 5 минут. */
-    private suspend fun refreshExitIp(gen: Int, socksPort: Int, useSocks: Boolean = true) {
-        val now = System.currentTimeMillis()
-        if (exitIp != null && now - exitIpAtMs < IP_REFRESH_MS) return
-        if (exitIpRefreshing) return
-        exitIpRefreshing = true
+    /** Один опрос на сессию: не даём таймеру статистики и ручному переподключению наслаивать запросы. */
+    private fun startExitIpRefresh(gen: Int, socksPort: Int, useSocks: Boolean) {
+        ipRefreshJob?.cancel()
+        ipRefreshJob = scope.launch {
+            // После успеха — следующий плановый опрос через 5 минут. Сбой/таймаут — ограниченные быстрые повторы.
+            val policy = ExitIpRefreshPolicy(IP_REFRESH_MS, EXIT_IP_RETRY_DELAY_MS, if (useSocks) 3 else 4)
+            while (gen == generation) {
+                val refreshed = refreshExitIp(gen, socksPort, useSocks)
+                if (gen != generation) break
+                delay(policy.nextDelayMs(refreshed))
+            }
+        }
+    }
+
+    /** Внешний IP берём через туннель; возвращает true, только если адрес обновлён для текущей сессии. */
+    private suspend fun refreshExitIp(gen: Int, socksPort: Int, useSocks: Boolean = true): Boolean {
         val proxy = if (useSocks) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)) else null
         val results = kotlinx.coroutines.channels.Channel<Pair<String, String>?>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val jobs = IP_CHECK_URLS.map { url ->
@@ -1633,6 +1608,8 @@ class ProxyService : VpnService() {
                         AppLog.w(TAG, "[IP] ${URL(url).host}: ответ не похож на IP: ${raw.take(120)}")
                         results.trySend(null)
                     }
+                } catch (c: CancellationException) {
+                    throw c
                 } catch (t: Throwable) {
                     AppLog.w(TAG, "[IP] ${URL(url).host} через SOCKS: ${t.javaClass.simpleName}: ${t.message}")
                     results.trySend(null)
@@ -1649,19 +1626,18 @@ class ProxyService : VpnService() {
                 remaining--
                 if (result != null) found = result
             }
-            if (gen == generation) {
-                if (found != null) {
-                    exitIp = found.second
-                    exitIpAtMs = System.currentTimeMillis()
-                    AppLog.i(TAG, "[IP] внешний адрес: ${found.second} (источник ${found.first})")
-                    updateNotification(notificationText())
-                } else {
-                    AppLog.w(TAG, "[IP] не удалось получить внешний адрес: все проверки завершились ошибкой")
-                }
+            if (found != null && gen == generation) {
+                exitIp = found.second
+                AppLog.i(TAG, "[IP] внешний адрес: ${found.second} (источник ${found.first})")
+                updateNotification(notificationText())
+                return true
             }
+            if (found == null) {
+                AppLog.w(TAG, "[IP] не удалось получить внешний адрес: все проверки завершились ошибкой")
+            }
+            return false
         } finally {
             jobs.forEach { it.cancel() }
-            exitIpRefreshing = false
         }
     }
 
