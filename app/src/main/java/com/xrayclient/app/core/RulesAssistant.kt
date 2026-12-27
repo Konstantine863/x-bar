@@ -82,7 +82,6 @@ object RulesAssistant {
 
         val dataStore = DataStoreManager(ctx)
         val providers = runCatching { dataStore.loadProviders() }.getOrElse { emptyList() }
-        val servers = runCatching { dataStore.loadServers() }.getOrElse { emptyList() }
         val socksPort = runCatching { dataStore.loadSocksPort() }.getOrDefault("10808")
 
         val findings = mutableListOf<AssistantFinding>()
@@ -228,7 +227,7 @@ object RulesAssistant {
             findings += AssistantFinding(
                 severity = Severity.OK,
                 title = "Проблем не найдено",
-                detail = summary(providers.size, servers.size, lines),
+                detail = summary(providers.size, lines),
                 hint = "Всё в порядке. Если что-то не работает — смените узел или переподключитесь."
             )
         }
@@ -316,7 +315,7 @@ object RulesAssistant {
     private fun matchDetail(count: Int, lastLine: String): String =
         "Совпадений в логе: $count. Последняя запись: ${truncate(lastLine)}"
 
-    private fun summary(providers: Int, servers: Int, lines: List<LogLine>): String {
+    private fun summary(providers: Int, lines: List<LogLine>): String {
         val state = when (RuntimeStatus.state.value) {
             ConnState.DISCONNECTED -> "отключено"
             ConnState.CONNECTING -> "подключение…"
@@ -329,7 +328,7 @@ object RulesAssistant {
             ?.let { AWG_CONNECTION_TYPE.find(it.text)?.groupValues?.getOrNull(1)?.trim() }
             ?.takeIf { it.isNotBlank() }
         return buildString {
-            append("Состояние: $state. Узлов: $servers, провайдеров: $providers.")
+            append("Состояние: $state. Провайдеров: $providers.")
             if (awgType != null) append(" Тип подключения: $awgType.")
             if (lastError != null) append(" Последняя ошибка: ${truncate(lastError, 160)}")
         }

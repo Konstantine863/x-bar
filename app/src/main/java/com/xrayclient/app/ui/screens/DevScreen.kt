@@ -140,7 +140,7 @@ fun DevScreen(navController: NavHostController) {
                 return@launch
             }
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("BAR-COM log", text))
+            clipboard.setPrimaryClip(ClipData.newPlainText("X-BAR log", text))
             AppLog.i(TAG, "лог скопирован в буфер: ${text.length} символов")
             Toast.makeText(context, "Лог скопирован (${text.length} симв.)", Toast.LENGTH_SHORT).show()
         }

@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
@@ -49,7 +50,11 @@ data class AiModel(
     /** Модель добавлена пользователем вручную по URL. */
     val custom: Boolean = false,
     /** Имя модели на OpenAI-совместимом сервере; задано только у ручной API-модели. */
-    val remoteModel: String = ""
+    val remoteModel: String = "",
+    /** Настроенный контекст API-модели; null — значение X-BAR по умолчанию. */
+    val contextTokens: Int? = null,
+    /** Настроенный лимит ответа API-модели; null — лимит профиля ответа X-BAR. */
+    val maxTokens: Int? = null
 )
 
 object OfflineAgent {
@@ -59,6 +64,8 @@ object OfflineAgent {
     private const val BUFFER_BYTES = 64 * 1024
     private const val TIMEOUT_MS = 30_000
     private const val CUSTOM_FILE = "custom_models.json"
+    private const val MAX_CONTEXT_TOKENS = 100_000_000
+    private const val MAX_OUTPUT_TOKENS = 10_000_000
 
     /**
      * Модели GGUF, проверенные с llama.cpp; каждая качается одним файлом.
@@ -206,6 +213,8 @@ object OfflineAgent {
             val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val apiKey = obj["apiKey"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val remoteModel = obj["remoteModel"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val contextTokens = positiveInt(obj, "contextTokens")
+            val maxTokens = positiveInt(obj, "maxTokens")
             if (!id.matches(Regex("[A-Za-z0-9._-]+"))) return@mapNotNull null
             if (name.isEmpty() || !isHttpUrl(url)) return@mapNotNull null
             if (remoteModel.any { it.isISOControl() } || remoteModel.length > 200) return@mapNotNull null
@@ -213,20 +222,36 @@ object OfflineAgent {
                 id = id, name = name, params = "", sizeMb = 0, ramGb = 0,
                 note = "Добавлена вручную", url = url, recommended = false,
                 chip = "—", freeMb = 0, risk = "", apiKey = apiKey, custom = true,
-                remoteModel = remoteModel
+                remoteModel = remoteModel, contextTokens = contextTokens, maxTokens = maxTokens
             )
         }
     }
 
+    private fun positiveInt(obj: JsonObject, key: String): Int? =
+        (obj[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 }
+
+    internal fun remoteLimitsError(contextTokens: Int?, maxTokens: Int?): String? = when {
+        contextTokens != null && contextTokens !in 1..MAX_CONTEXT_TOKENS ->
+            "Контекст: введите целое положительное число не больше $MAX_CONTEXT_TOKENS"
+        maxTokens != null && maxTokens !in 1..MAX_OUTPUT_TOKENS ->
+            "Лимит ответа: введите целое положительное число не больше $MAX_OUTPUT_TOKENS"
+        maxTokens != null && maxTokens >= (contextTokens ?: AssistantResponseProfile.DEFAULT_CONTEXT_TOKENS) ->
+            "Лимит ответа должен быть меньше контекста модели"
+        else -> null
+    }
+
     private fun saveCustom(context: Context, models: List<AiModel>) {
         val array = JsonArray(models.map { m ->
-            JsonObject(mapOf(
+            val fields = mutableMapOf(
                 "id" to JsonPrimitive(m.id),
                 "name" to JsonPrimitive(m.name),
                 "url" to JsonPrimitive(m.url),
                 "apiKey" to JsonPrimitive(m.apiKey),
                 "remoteModel" to JsonPrimitive(m.remoteModel)
-            ))
+            )
+            m.contextTokens?.let { fields["contextTokens"] = JsonPrimitive(it) }
+            m.maxTokens?.let { fields["maxTokens"] = JsonPrimitive(it) }
+            JsonObject(fields)
         })
         customFile(context).writeText(array.toString())
     }
@@ -236,27 +261,98 @@ object OfflineAgent {
 
     /** Добавляет модель по URL (GGUF для телефона или API с именем модели на сервере). */
     fun addCustomModel(context: Context, name: String, url: String, apiKey: String, remoteModel: String = ""): Result<AiModel> {
-        val cleanName = name.trim()
-        val cleanUrl = url.trim()
-        val cleanRemote = remoteModel.trim()
-        if (cleanName.isEmpty() || !isHttpUrl(cleanUrl)) {
-            return Result.failure(IllegalArgumentException("Укажите название и URL модели (http:// или https://)"))
-        }
-        if (cleanRemote.any { it.isISOControl() } || cleanRemote.length > 200) {
-            return Result.failure(IllegalArgumentException("Имя модели на сервере слишком длинное или содержит недопустимые символы"))
+        customModelError(name, url, remoteModel, null, null)?.let {
+            return Result.failure(IllegalArgumentException(it))
         }
         val model = AiModel(
             id = "custom-" + UUID.randomUUID().toString().take(8),
-            name = cleanName.take(80),
+            name = name.trim().take(80),
             params = "", sizeMb = 0, ramGb = 0,
-            note = "Добавлена вручную", url = cleanUrl, recommended = false,
+            note = "Добавлена вручную", url = url.trim(), recommended = false,
             chip = "—", freeMb = 0, risk = "",
-            apiKey = apiKey.trim(), custom = true, remoteModel = cleanRemote
+            apiKey = apiKey.trim(), custom = true, remoteModel = remoteModel.trim()
         )
         return runCatching {
             saveCustom(context, loadCustom(context) + model)
             AppLog.i(TAG, "модель добавлена вручную: ${model.id}, \"${model.name}\", url=${AppLog.maskUrl(model.url)}")
             model
+        }
+    }
+
+    private fun customModelError(
+        name: String, url: String, remoteModel: String, contextTokens: Int?, maxTokens: Int?
+    ): String? {
+        val cleanRemote = remoteModel.trim()
+        if (name.isBlank() || !isHttpUrl(url.trim())) {
+            return "Укажите название и URL модели (http:// или https://)"
+        }
+        if (cleanRemote.any { it.isISOControl() } || cleanRemote.length > 200) {
+            return "Имя модели на сервере слишком длинное или содержит недопустимые символы"
+        }
+        if (cleanRemote.isNotEmpty()) return remoteLimitsError(contextTokens, maxTokens)
+        return if (contextTokens != null || maxTokens != null) {
+            "Контекст и лимит ответа задаются только для API-модели"
+        } else null
+    }
+
+    /** Проверяет и применяет изменения черновика карточки, сохраняя её id и тип. */
+    internal fun editedCustomModel(
+        existing: AiModel, name: String, url: String, apiKey: String, remoteModel: String,
+        contextTokens: Int?, maxTokens: Int?
+    ): Result<AiModel> {
+        customModelError(name, url, remoteModel, contextTokens, maxTokens)?.let {
+            return Result.failure(IllegalArgumentException(it))
+        }
+        val cleanRemote = remoteModel.trim()
+        val isApi = cleanRemote.isNotEmpty()
+        return Result.success(existing.copy(
+            name = name.trim().take(80), url = url.trim(), apiKey = apiKey.trim(),
+            remoteModel = cleanRemote, contextTokens = if (isApi) contextTokens else null,
+            maxTokens = if (isApi) maxTokens else null
+        ))
+    }
+
+    /** Редактирует только добавленную вручную карточку; встроенные и скачанные файлы не затрагиваются. */
+    fun updateCustomModel(
+        context: Context, id: String, name: String, url: String, apiKey: String,
+        remoteModel: String, contextTokens: Int?, maxTokens: Int?
+    ): Result<AiModel> {
+        val stored = loadCustom(context)
+        val existing = stored.firstOrNull { it.id == id }
+            ?: return Result.failure(IllegalArgumentException("Ручная модель не найдена"))
+        val updated = editedCustomModel(existing, name, url, apiKey, remoteModel, contextTokens, maxTokens)
+            .getOrElse { return Result.failure(it) }
+        return runCatching {
+            saveCustom(context, stored.map { if (it.id == id) updated else it })
+            AppLog.i(TAG, "модель изменена вручную: $id, \"${updated.name}\", API=${updated.remoteModel.isNotBlank()}, контекст=${updated.contextTokens ?: "авто"}, ответ=${updated.maxTokens ?: "авто"}")
+            updated
+        }
+    }
+
+    /** Дополняет только незаданные лимиты опубликованными сервером; ручной выбор не перезаписывает. */
+    internal fun withPublishedLimits(model: AiModel, defaults: RemoteModelDefaults): AiModel {
+        if (!model.custom || model.remoteModel.isBlank()) return model
+        val publishedContext = defaults.contextTokens?.takeIf { it in 1..MAX_CONTEXT_TOKENS }
+        val context = model.contextTokens ?: publishedContext?.takeIf { candidate ->
+            model.maxTokens?.let { candidate > it } ?: true
+        }
+        val max = model.maxTokens ?: defaults.maxTokens?.takeIf {
+            it in 1..MAX_OUTPUT_TOKENS && it < (context ?: AssistantResponseProfile.DEFAULT_CONTEXT_TOKENS)
+        }
+        return model.copy(contextTokens = context, maxTokens = max)
+    }
+
+    /** Сохраняет автоматически полученные значения для выбранной ручной API-модели. */
+    fun savePublishedLimits(context: Context, id: String, defaults: RemoteModelDefaults): Result<AiModel> {
+        val stored = loadCustom(context)
+        val existing = stored.firstOrNull { it.id == id }
+            ?: return Result.failure(IllegalArgumentException("Ручная модель не найдена"))
+        val updated = withPublishedLimits(existing, defaults)
+        if (updated == existing) return Result.success(existing)
+        return runCatching {
+            saveCustom(context, stored.map { if (it.id == id) updated else it })
+            AppLog.i(TAG, "значения API-модели $id сохранены автоматически: контекст=${updated.contextTokens ?: "авто"}, ответ=${updated.maxTokens ?: "авто"}")
+            updated
         }
     }
 

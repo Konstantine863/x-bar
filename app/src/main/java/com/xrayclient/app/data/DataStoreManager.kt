@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.xrayclient.app.core.XrayBackend
+import com.xrayclient.app.core.AnswerLevel
 import com.xrayclient.app.model.Provider
 import com.xrayclient.app.model.Server
 import com.xrayclient.app.ui.theme.ThemeManager
@@ -109,6 +110,7 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
         private val TUNNEL_PER_APP_DIRECT_KEY = stringSetPreferencesKey("tunnel_per_app_direct_list")
         private val TUNNEL_ROUTING_UA_KEY = stringPreferencesKey("tunnel_routing_ua")
         private val TUNNEL_CORE_KEY = stringPreferencesKey("tunnel_core")
+        private val ASSISTANT_ANSWER_LEVEL_KEY = stringPreferencesKey("assistant_answer_level")
         private val SHOW_SUB_RULES_KEY = booleanPreferencesKey("show_subscription_rules")
         private val TV_MODE_KEY = stringPreferencesKey("tv_mode")
 
@@ -774,6 +776,11 @@ private val PICKED_TARGET_KEY = stringPreferencesKey("picked_target")
     suspend fun loadCoreBackend(): String = stringPref(TUNNEL_CORE_KEY, XrayBackend.GO.storedValue)
     suspend fun saveCoreBackend(value: String) = saveStringPref(TUNNEL_CORE_KEY, XrayBackend.fromStored(value).storedValue)
 
+    suspend fun loadAssistantAnswerLevel(): AnswerLevel =
+        AnswerLevel.fromStored(stringPref(ASSISTANT_ANSWER_LEVEL_KEY, AnswerLevel.SIMPLE.storedValue))
+
+    suspend fun saveAssistantAnswerLevel(value: AnswerLevel) = saveStringPref(ASSISTANT_ANSWER_LEVEL_KEY, value.storedValue)
+
     private suspend fun stringPref(key: Preferences.Key<String>, default: String): String =
         context.dataStore.data.first()[key] ?: default
 
@@ -1230,4 +1237,3 @@ private val LOG_RETENTION_DAYS_KEY = intPreferencesKey("log_retention_days")
 private val FRAGMENT_PACKETS_KEY = stringPreferencesKey("tunnel_fragment_packets")
 private val FRAGMENT_LENGTH_KEY = stringPreferencesKey("tunnel_fragment_length")
 private val FRAGMENT_INTERVAL_KEY = stringPreferencesKey("tunnel_fragment_interval")
-

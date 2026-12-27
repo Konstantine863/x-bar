@@ -90,12 +90,6 @@ object LlamaRunner {
     /** Запас под шаблон ChatML и сэмплер, в токенах. */
     internal const val TOKEN_MARGIN = 64
 
-    private const val DEFAULT_SYSTEM =
-        "Ты — локальный ИИ-помощник приложения BAR-COM (VPN-клиент для Android). " +
-            "Работаешь офлайн на телефоне пользователя: модель Qwen2.5 (GGUF) через llama.cpp, без доступа к интернету " +
-            "и без чужих данных. Помогаешь разбирать проблемы подключения по логу и настройкам приложения. " +
-            "Отвечай кратко, по-русски, по делу. Не выдумывай факты: если данных в контексте не хватает — так и скажи."
-
     /** Строки логгера llama.cpp и служебный вывод загрузки модели. */
     private val SERVICE_LINE = Regex(
         """^\s*\d+(?:\.\d+)+\s+[IWE]\s+""" +
@@ -125,7 +119,7 @@ object LlamaRunner {
         context: Context,
         question: String,
         diagnostics: String = "",
-        system: String = DEFAULT_SYSTEM,
+        system: String = AssistantResponseProfile.systemPrompt(AnswerLevel.SIMPLE, local = true),
         maxTokens: Int = 192,
         /** Контекст модели в токенах; при нехватке под prompt + ответ увеличивается. */
         contextSize: Int = 4096,
