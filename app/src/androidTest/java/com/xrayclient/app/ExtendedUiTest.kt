@@ -323,10 +323,10 @@ class ExtendedUiTest {
                 )
                 awaitObject(By.desc("Назад"), "На экране «$row» нет кнопки «Назад»").click()
                 // Возврат: снова на экране настроек. Прокрутка сохраняется между вложенными
-                // экранами, поэтому верх списка не виден автоматически — листаем к разделу.
+                // экранами, поэтому заголовок может быть за верхним краем — прокручиваем к нему.
                 assertNotNull(
                     "Не вернулись из экрана «$row» в настройки",
-                    ensureVisibleText("Настройки приложения"),
+                    ensureVisibleTextAbove("Настройки приложения"),
                 )
             }
             // Возврат из настроек на главный экран.
@@ -431,6 +431,30 @@ class ExtendedUiTest {
             repeat(6) { swipeDown() }
             search(timeoutMs / 2)
         }
+    }
+
+    /**
+     * Как [ensureVisibleText], но для целей у начала списка (заголовок экрана): если ноды ещё нет
+     * в дереве, прокручивает вверх (к началу), а не вниз. На медленном эмуляторе далёкая нода
+     * может не композироваться, и старый вариант уводил прокрутку в противоположную сторону.
+     */
+    private fun ensureVisibleTextAbove(text: String, timeoutMs: Long = 30_000): UiObject2? {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            val obj = device.findObject(By.text(text))
+            val center = obj?.takeIf { isOnScreen(it) }
+                ?.let { runCatching { it.visibleCenter }.getOrNull() }
+            if (center != null) {
+                when {
+                    center.y < safeTop() -> swipeDown()
+                    center.y > safeBottom() -> swipeUp()
+                    else -> return obj
+                }
+            } else {
+                swipeDown()
+            }
+        }
+        return null
     }
 
     private fun tapText(text: String, timeoutMs: Long = 10_000): UiObject2 {
