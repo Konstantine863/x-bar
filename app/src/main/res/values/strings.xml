@@ -444,6 +444,11 @@
     <string name="update_text">Версия %1$s готова к установке</string>
     <string name="update_install_now">Установить</string>
     <string name="update_later">Позже</string>
+    <string name="update_success_title">Обновление успешно установлено</string>
+    <string name="update_success_text">Приложение обновлено и готово к работе.</string>
+    <string name="update_success_view_changes">Посмотреть изменения</string>
+    <string name="update_changelog_title">Что нового в %1$s</string>
+    <string name="update_changelog_missing">Описание изменений для этой версии не встроено в приложение.</string>
 
     <!-- Туннель: главный экран -->
     <string name="tunnel_routing">Маршрутизация</string>

@@ -50,7 +50,9 @@ data class SubscriptionMetadata(
     /** Конфиги xray по группам из JSON-подписки: в них есть balancers/burstObservatory. */
     val rawConfigs: Map<String, String> = emptyMap(),
     /** Резервные адреса из заголовков fallback-url_2..N (грузит панель, не пользователь). */
-    val backupUrls: List<String> = emptyList()
+    val backupUrls: List<String> = emptyList(),
+    /** Примечания панели к статусу подписки (Remnawave custom remarks): текст из stub-ссылок/конфигов. */
+    val statusRemarks: List<String> = emptyList()
 )
 
 /**
@@ -81,7 +83,8 @@ fun SubscriptionMetadata.toProvider(url: String, previous: Provider? = null): Pr
         params = params,
         disabledParams = previous?.disabledParams.orEmpty() - params.keys,
         rawConfigs = rawConfigs,
-        backupUrls = backupUrls
+        backupUrls = backupUrls,
+        statusRemarks = statusRemarks
     )
 }
 
@@ -111,6 +114,9 @@ class SubscriptionManager(context: Context? = null) {
     var skippedCount: Int = 0
         private set
 
+    /** Примечания панели к статусу, собранные при последнем разборе: текст из stub-ссылок и stub-конфигов JSON (Remnawave custom remarks). */
+    internal val statusRemarksCollected = ArrayList<String>()
+
     /**
      * Загружает подписку по списку адресов: основной и резервные.
      * Если первый адрес не ответил (сеть/не-2xx/пустой список), пробуем следующий.
@@ -136,6 +142,7 @@ class SubscriptionManager(context: Context? = null) {
 
     suspend fun parseSubscription(url: String): Pair<List<Server>, SubscriptionMetadata> = withContext(Dispatchers.IO) {
         skippedCount = 0
+        statusRemarksCollected.clear()
         val input = url.trim()
         AppLog.d(TAG, "parseSubscription: вход (${input.length} символов)")
         if (input.isEmpty()) {
@@ -152,13 +159,14 @@ class SubscriptionManager(context: Context? = null) {
             "https", "http" -> fetchSubscription(input)
             else -> Pair(parseLines(input), SubscriptionMetadata())
         }
-        AppLog.i(TAG, "parseSubscription: итог parsed=${result.first.size}, skipped=$skippedCount, тип=$type")
-        result
+        AppLog.i(TAG, "parseSubscription: итог parsed=${result.first.size}, skipped=$skippedCount, remarks=${statusRemarksCollected.size}, тип=$type")
+        result.copy(second = result.second.copy(statusRemarks = statusRemarksCollected.toList()))
     }
 
     /** Разбирает многострочный текст (файл/буфер обмена) без сети. */
     suspend fun parseText(text: String): List<Server> = withContext(Dispatchers.IO) {
         skippedCount = 0
+        statusRemarksCollected.clear()
         AppLog.d(TAG, "parseText: вход (${text.length} символов)")
         val servers = parseLines(text)
         AppLog.i(TAG, "parseText: итог parsed=${servers.size}, skipped=$skippedCount")
@@ -232,6 +240,8 @@ class SubscriptionManager(context: Context? = null) {
             else -> skip(link, "строка не похожа на ссылку")
         }
         if (server != null && (server.address.lowercase() in STUB_ADDRESSES || server.port == 1)) {
+            // Примечание панели к статусу лежит во фрагменте ссылки (Remnawave custom remarks).
+            collectStatusRemark(splitLink(link)?.fragment)
             return skip(link, "заглушка панели (${server.address}:${server.port}) — нужен HWID")
         }
         if (server != null) {
@@ -244,6 +254,14 @@ class SubscriptionManager(context: Context? = null) {
         skippedCount++
         AppLog.w(TAG, "пропущено: $reason; ${link.substringBefore("://", "?").take(24)} (${link.length} симв.)")
         return null
+    }
+
+    /** Собирает примечание панели к статусу (фрагмент stub-ссылки / remarks stub-конфига); дубликаты отбрасываются, порядок сохраняется. */
+    private fun collectStatusRemark(raw: String?) {
+        val text = decode(raw.orEmpty()).trim()
+        if (text.isNotEmpty() && text !in statusRemarksCollected) {
+            statusRemarksCollected += text
+        }
     }
 
     private fun parseVless(link: String): Server? {
@@ -555,6 +573,7 @@ class SubscriptionManager(context: Context? = null) {
      */
     internal fun parseJsonConfigs(content: String): Pair<List<Server>, Map<String, String>> {
         skippedCount = 0
+        statusRemarksCollected.clear()
         val root = try {
             Json.parseToJsonElement(content.removePrefix("\uFEFF").trim())
         } catch (e: Exception) {
@@ -647,6 +666,8 @@ class SubscriptionManager(context: Context? = null) {
 
                 val normalizedAddress = address.trim()
                 if (normalizedAddress.isEmpty() || normalizedAddress in STUB_ADDRESSES || port == 1) {
+                    // В JSON-ответе Remnawave примечание статуса — поле remarks всего конфига.
+                    collectStatusRemark(config.str("remarks"))
                     skippedAddress++
                     AppLog.w(TAG, "JSON: пропущен ${protocol.name} tag=\"${outbound.str("tag")}\": адрес-заглушка/пустой \"$address:$port\"")
                     return@forEach
