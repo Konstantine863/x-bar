@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.lifecycleScope
@@ -39,6 +40,7 @@ import com.xrayclient.app.core.AssistantTaskManager
 import com.xrayclient.app.ui.components.XrayBackground
 import com.xrayclient.app.ui.screens.AddSubscriptionScreen
 import com.xrayclient.app.ui.screens.AssistantScreen
+import com.xrayclient.app.ui.screens.ChangelogDialog
 import com.xrayclient.app.ui.screens.ConnectionScreen
 import com.xrayclient.app.ui.screens.DevScreen
 import com.xrayclient.app.ui.screens.LogsScreen
@@ -46,6 +48,7 @@ import com.xrayclient.app.ui.screens.QRScannerScreen
 import com.xrayclient.app.ui.screens.ServerListScreen
 import com.xrayclient.app.ui.screens.TvQrDisplayScreen
 import com.xrayclient.app.ui.screens.SettingsScreen
+import com.xrayclient.app.ui.screens.UpdateSuccessDialog
 import com.xrayclient.app.ui.screens.UsageStatsScreen
 import com.xrayclient.app.ui.tv.LocalTvMode
 import com.xrayclient.app.ui.tv.TvMode
@@ -56,6 +59,7 @@ import com.xrayclient.app.ui.theme.LocalDefaultTextColor
 import com.xrayclient.app.ui.theme.ThemeManager
 import com.xrayclient.app.ui.theme.backgroundStyleOf
 import com.xrayclient.app.update.UpdateManager
+import com.xrayclient.app.update.UpdateNotice
 import com.xrayclient.app.util.AppLog
 import com.xrayclient.app.util.AssistantNotifier
 import com.xrayclient.app.util.parseXbarImportLink
@@ -469,5 +473,33 @@ fun XrayApp(
                 )
             }
         }
+    }
+
+    // «Обновление успешно установлено»: решение принимается один раз за запуск и не блокирует
+    // старт/автоконнект; любое закрытие помечает версию просмотренной, чтобы окно не повторялось.
+    val noticeContext = LocalContext.current
+    val updateNotice = remember { UpdateNotice.evaluate(noticeContext) }
+    var showUpdateNotice by remember { mutableStateOf(updateNotice.show) }
+    var showChangelog by remember { mutableStateOf(false) }
+    if (showUpdateNotice) {
+        UpdateSuccessDialog(
+            previousVersion = updateNotice.previousVersion,
+            currentVersion = updateNotice.currentVersion,
+            onViewChanges = {
+                UpdateNotice.acknowledge(noticeContext)
+                showUpdateNotice = false
+                showChangelog = true
+            },
+            onDismiss = {
+                UpdateNotice.acknowledge(noticeContext)
+                showUpdateNotice = false
+            }
+        )
+    }
+    if (showChangelog) {
+        ChangelogDialog(
+            version = updateNotice.currentVersion,
+            onDismiss = { showChangelog = false }
+        )
     }
 }

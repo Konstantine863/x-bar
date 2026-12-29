@@ -48,7 +48,8 @@ object UpdateManager {
     // с тегом релиза не расходилось с тем, что показано в «О приложении».
     private val APP_VERSION: String = BuildConfig.VERSION_NAME
     private val APP_VERSION_CODE: Int = BuildConfig.VERSION_CODE
-    private const val PREFS = "update_prefs"
+    // internal: общий доступ к файлу для UpdateNotice (ключ «просмотренной версии»).
+    internal const val PREFS = "update_prefs"
     private const val KEY_AUTO_CHECK = "auto_check"
     private const val KEY_PREFETCH = "prefetch"
     private const val CHANNEL_ID = "updates_channel"
