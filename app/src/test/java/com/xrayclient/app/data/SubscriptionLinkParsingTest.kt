@@ -227,4 +227,29 @@ class SubscriptionLinkParsingTest {
 
         assertEquals(listOf("A", "B"), servers.map { it.name })
     }
+
+    @Test
+    fun `panel stub remark fragments are collected as status notes`() = runBlocking {
+        // Remnawave отдаёт примечания панели к статусу (EXPIRED/LIMITED и т.п.) stub-ссылками vless://…@0.0.0.0:1#<текст>.
+        val input = "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1" +
+            "?encryption=none&security=none#%D0%9F%D0%BE%D0%B4%D0%BF%D0%B8%D1%81%D0%BA%D0%B0%20%D0%BE%D0%B3%D1%80%D0%B0%D0%BD%D0%B8%D1%87%D0%B5%D0%BD%D0%B0\n" +
+            "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1#%D0%9F%D0%BE%D0%B4%D0%BF%D0%B8%D1%81%D0%BA%D0%B0%20%D0%B7%D0%B0%D0%BA%D0%BE%D0%BD%D1%87%D0%B8%D0%BB%D0%B0%D1%81%D1%8C\n" +
+            "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1#%D0%9F%D0%BE%D0%B4%D0%BF%D0%B8%D1%81%D0%BA%D0%B0%20%D0%BE%D0%B3%D1%80%D0%B0%D0%BD%D0%B8%D1%87%D0%B5%D0%BD%D0%B0"
+
+        val (servers, meta) = manager.parseSubscription(input)
+
+        assertTrue(servers.isEmpty())
+        assertEquals(3, manager.skippedCount)
+        // Дубликаты отбрасываются, порядок сохраняется.
+        assertEquals(listOf("Подписка ограничена", "Подписка закончилась"), meta.statusRemarks)
+    }
+
+    @Test
+    fun `stub without fragment yields no status remarks`() = runBlocking {
+        val (servers, meta) = manager.parseSubscription("vless://u@127.0.0.1:443")
+
+        assertTrue(servers.isEmpty())
+        assertEquals(1, manager.skippedCount)
+        assertTrue(meta.statusRemarks.isEmpty())
+    }
 }

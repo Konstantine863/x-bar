@@ -165,4 +165,20 @@ class SubscriptionJsonParsingTest {
         assertEquals("mask-pass", server.obfsPassword)
         assertTrue(server.streamJson.contains("hysteriaSettings"))
     }
+
+    @Test
+    fun `stub config remark is collected as status note`() {
+        // Remnawave JSON: примечание статуса — поле remarks всего конфига, outbound — заглушка 0.0.0.0:1.
+        val json = """
+            {"remarks":"HWID: превышен лимит устройств","outbounds":[
+              {"protocol":"vless","settings":{"vnext":[{"address":"0.0.0.0","port":1,"users":[{"id":"00000000-0000-0000-0000-000000000000"}]}]}},
+              {"protocol":"freedom","tag":"direct"}
+            ]}
+        """.trimIndent()
+
+        val (servers, _) = manager.parseJsonConfigs(json)
+
+        assertTrue(servers.isEmpty())
+        assertEquals(listOf("HWID: превышен лимит устройств"), manager.statusRemarksCollected)
+    }
 }

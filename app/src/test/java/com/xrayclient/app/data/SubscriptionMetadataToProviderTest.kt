@@ -147,4 +147,12 @@ class SubscriptionMetadataToProviderTest {
         assertEquals(mapOf("node_list" to true), provider.features)
         assertEquals(mapOf("alpha" to "1"), provider.params)
     }
+
+    @Test
+    fun `status remarks are copied to provider`() {
+        val provider = SubscriptionMetadata(statusRemarks = listOf("Подписка закончилась"))
+            .toProvider("https://sub")
+
+        assertEquals(listOf("Подписка закончилась"), provider.statusRemarks)
+    }
 }

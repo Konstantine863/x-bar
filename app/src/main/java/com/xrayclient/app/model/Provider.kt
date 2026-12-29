@@ -35,7 +35,9 @@ data class Provider(
     /** Готовые конфиги xray по группам (группа -> JSON): в них уже есть balancers/burstObservatory подписки. */
     val rawConfigs: Map<String, String> = emptyMap(),
     /** Резервные адреса подписки: если основной не ответил, пробуем следующий. */
-    val backupUrls: List<String> = emptyList()
+    val backupUrls: List<String> = emptyList(),
+    /** Примечания панели к статусу подписки (Remnawave custom remarks). */
+    val statusRemarks: List<String> = emptyList()
 ) {
     /** Все адреса в порядке приоритета: основной, затем резервные. */
     val endpoints: List<String>

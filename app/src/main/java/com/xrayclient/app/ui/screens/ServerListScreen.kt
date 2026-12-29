@@ -600,7 +600,8 @@ fun ServerListScreen(
                 .filter { it.isNotBlank() }
                 .distinct()
             val (parsed, meta) = subscriptionManager.parseSubscription(endpoints)
-            if (parsed.isEmpty()) {
+            // Ответ только с примечаниями панели (истёкшая/ограниченная подписка) — тоже результат.
+            if (parsed.isEmpty() && meta.statusRemarks.isEmpty()) {
                 AppLog.w(TAG, "[UI] подписка не разобрана: узлов 0, skipped=${subscriptionManager.skippedCount}")
                 null
             } else {
@@ -615,10 +616,13 @@ fun ServerListScreen(
                     }
                     .copy(backupUrls = (meta.backupUrls + backupUrls).distinct())
                 val savedId = dataStoreManager.upsertProvider(provider)
-                dataStoreManager.replaceProviderServers(
-                    savedId,
-                    parsed.map { it.copy(providerId = savedId) }
-                )
+                // Примечания без узлов: существующие узлы провайдера не стираем.
+                if (parsed.isNotEmpty() || previous == null) {
+                    dataStoreManager.replaceProviderServers(
+                        savedId,
+                        parsed.map { it.copy(providerId = savedId) }
+                    )
+                }
                 // Подписка — источник истины: её значения перезаписывают сохранённые
                 // настройки при каждом обновлении, затем UI перечитывает их.
                 dataStoreManager.applySubscriptionSettings(
@@ -1859,6 +1863,7 @@ private fun ProviderCard(
 
             // Объявление и статус — ниже полосы трафика, перед списком групп.
             val announce = provider.param(Managed.ANNOUNCE)?.let(::decodeBase64Value)
+            val statusRemarks = provider.statusRemarks
             val subStatus = when {
                 provider.isParamEnabled(Managed.X_HWID_LIMIT) -> R.string.sub_devices_limit
                 provider.isParamEnabled(Managed.X_HWID_NOT_SUPPORTED) -> R.string.sub_hwid_missing
@@ -1872,7 +1877,7 @@ private fun ProviderCard(
             val disabledByProxyParam = provider.isParamEnabled(Managed.PROXY_ENABLE) &&
                 !provider.paramBool(Managed.PROXY_ENABLE)
             if (expanded && !isLocal && ((!announce.isNullOrBlank() && provider.isParamEnabled(Managed.ANNOUNCE)) ||
-                    subStatus != null || disabledByProxyParam)
+                    subStatus != null || disabledByProxyParam || statusRemarks.isNotEmpty())
             ) {
                 Column(
                     modifier = Modifier
@@ -1922,6 +1927,17 @@ private fun ProviderCard(
                                 MaterialTheme.colorScheme.error
                             },
                             textAlign = TextAlign.Center
+                        )
+                    }
+                    // Примечания панели к статусу (Remnawave custom remarks): истекла/ограничена и т.п.
+                    statusRemarks.forEach { remark ->
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = remark,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     if (disabledByProxyParam) {
@@ -3070,6 +3086,7 @@ private fun TvMainScreen(
         it.id != LOCAL_PROVIDER_ID && it.isParamEnabled(Managed.PROXY_ENABLE) &&
             !it.paramBool(Managed.PROXY_ENABLE)
     } == true
+    val statusRemarks = selectedProvider?.takeIf { it.id != LOCAL_PROVIDER_ID }?.statusRemarks.orEmpty()
     val context = LocalContext.current
     val runtimeState by RuntimeStatus.state.collectAsState()
     val updateState by UpdateManager.state.collectAsState()
@@ -3124,7 +3141,8 @@ private fun TvMainScreen(
                 onOpenUrl = onOpenUrl,
                 announce = announceText,
                 subStatus = subStatus,
-                disabledByProxyParam = disabledByProxyParam
+                disabledByProxyParam = disabledByProxyParam,
+                statusRemarks = statusRemarks
             )
             Spacer(Modifier.height(d(10f)))
             Row(
@@ -3518,13 +3536,14 @@ private fun TvHeader(
     onOpenUrl: (String) -> Unit,
     announce: String?,
     subStatus: Int?,
-    disabledByProxyParam: Boolean
+    disabledByProxyParam: Boolean,
+    statusRemarks: List<String>
 ) {
     val scheme = MaterialTheme.colorScheme
     fun d(v: Float) = (v * scale).dp
     fun f(v: Float) = (v * scale).sp
     val statusShape = RoundedCornerShape(d(12f))
-    val hasAnnounce = announce != null || subStatus != null || disabledByProxyParam
+    val hasAnnounce = announce != null || subStatus != null || disabledByProxyParam || statusRemarks.isNotEmpty()
     // Шапка: слева статус, по центру объявление (с уровня иконок/статуса), справа QR и настройки.
     Row(
         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -3594,7 +3613,8 @@ private fun TvHeader(
                     scale = scale,
                     announce = announce,
                     subStatus = subStatus,
-                    disabledByProxyParam = disabledByProxyParam
+                    disabledByProxyParam = disabledByProxyParam,
+                    statusRemarks = statusRemarks
                 )
             }
         } else {
@@ -3644,7 +3664,8 @@ private fun TvAnnouncement(
     scale: Float,
     announce: String?,
     subStatus: Int?,
-    disabledByProxyParam: Boolean
+    disabledByProxyParam: Boolean,
+    statusRemarks: List<String>
 ) {
     val scheme = MaterialTheme.colorScheme
     fun f(v: Float) = (v * scale).sp
@@ -3691,6 +3712,18 @@ private fun TvAnnouncement(
                 fontSize = f(10.5f),
                 color = if (subStatus == R.string.sub_active) scheme.primary else scheme.error,
                 textAlign = TextAlign.Center
+            )
+        }
+        // Примечания панели к статусу (Remnawave custom remarks).
+        statusRemarks.forEach { remark ->
+            Text(
+                text = remark,
+                fontSize = f(10.5f),
+                color = scheme.error,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
             )
         }
         if (disabledByProxyParam) {
