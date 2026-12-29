@@ -205,10 +205,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ci-artifacts
-          releases=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20")
-          count=$(jq 'length' <<<"$releases")
-          if [ "$count" -lt 2 ]; then
-            echo "::error::Нужны минимум 2 релиза (текущий и предыдущий), найдено: $count"
+          # Текущую версию читаем из app/build.gradle.kts: релизы с тегом v<версия>
+          # исключаем из кандидатов, а не отбрасываем первый элемент списка — порядок
+          # и глубина окна могут меняться после публикации нового релиза.
+          cur_version=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n1)
+          if [ -z "$cur_version" ]; then
+            echo "::error::Не удалось прочитать versionName из app/build.gradle.kts"
+            exit 1
+          fi
+          # Ищем по всей истории релизов (до 100), а не по последним 20: после публикации
+          # нового релиза окно сдвигается, и старые релизы с x86_64 могут из него выпасть.
+          releases=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100")
+          count=$(jq --arg v "$cur_version" '[.[] | select((.tag_name | ltrimstr("v")) != $v)] | length' <<<"$releases")
+          if [ "$count" -lt 1 ]; then
+            echo "::error::Нужны минимум 1 предыдущий релиз (отличных от версии $cur_version), найдено: $count"
             exit 1
           fi
           # Эмулятор x86_64 не ставит release-APK без x86_64 (с 1.0.13 release
@@ -231,7 +241,7 @@ jobs:
             fi
             echo "::warning::В APK $tag нет x86_64 — пропускаем для x86_64-эмулятора"
             rm -f ci-artifacts/previous.apk
-          done < <(jq -r '.[1:][] | .tag_name as $t | .assets[] | select(.name | endswith(".apk")) | [$t, .browser_download_url] | @tsv' <<<"$releases")
+          done < <(jq -r --arg v "$cur_version" '.[] | select((.tag_name | ltrimstr("v")) != $v) | .tag_name as $t | .assets[] | select(.name | endswith(".apk")) | [$t, .browser_download_url] | @tsv' <<<"$releases")
           if [ -z "$prev_tag" ] || [ -z "$prev_url" ]; then
             echo "::error::Не найден предыдущий релиз с APK, содержащим x86_64"
             exit 1
